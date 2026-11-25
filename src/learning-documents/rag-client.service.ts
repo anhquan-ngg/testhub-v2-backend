@@ -188,6 +188,8 @@ export class RagClient {
       source_units: Array<{ kind: string; position: number }>;
       question_type: QuestionConfig['question_type'];
       question_format: QuestionConfig['question_format'];
+      objective: string;
+      knowledge_title: string;
     }>;
     ocr_candidate_units?: number[];
     ocr_pages?: Array<{

@@ -286,20 +286,21 @@ describe('Knowledge plan source preparation and explicit confirmation', () => {
   ])('blocks approval for every non-OK evidence status: %s', async (status) => {
     await service.prepareDue();
     const rowId = plan.matrix?.rows[0].id;
-    client.evidenceCheck.mockResolvedValueOnce({
-      contract_version: 'knowledge-evidence-check.v1',
-      index_id: index,
-      items: [
-        {
-          id: rowId,
-          status,
-          body_chars: 12,
-          unit_count: 1,
-          substantive_chars: 0,
-          fact_count: 0,
-        },
-      ],
-    });
+    client.evidenceCheck.mockImplementationOnce(
+      (body: { index_id: string; items: Array<{ id: string }> }) =>
+        Promise.resolve({
+          contract_version: 'knowledge-evidence-check.v1',
+          index_id: body.index_id,
+          items: body.items.map((item, position) => ({
+            id: item.id,
+            status: position === 0 ? status : 'OK',
+            body_chars: 12,
+            unit_count: 1,
+            substantive_chars: 0,
+            fact_count: 0,
+          })),
+        }),
+    );
     await expect(
       service.approve(owner, id, { revision: 1 }),
     ).rejects.toMatchObject({
@@ -333,9 +334,18 @@ describe('Knowledge plan source preparation and explicit confirmation', () => {
     await service.prepareDue();
     if (!plan.matrix) throw new Error('Fixture matrix missing');
     const row = plan.matrix.rows[0];
-    row.question_type = 'MULTIPLE_CHOICE';
-    row.counts.APPLYING = row.counts.KNOWLEDGE;
-    row.counts.KNOWLEDGE = 0;
+    for (const each of plan.matrix.rows) {
+      each.question_type = 'MULTIPLE_CHOICE';
+      each.counts.APPLYING = each.counts.KNOWLEDGE;
+      each.counts.KNOWLEDGE = 0;
+    }
+    plan.question_configs = [
+      {
+        question_type: 'MULTIPLE_CHOICE',
+        question_format: 'APPLYING',
+        count: 3,
+      },
+    ];
     await service.approve(owner, id, { revision: 1 });
     expect(documents.source).toHaveBeenLastCalledWith(owner, version);
     expect(client.evidenceCheck).toHaveBeenCalledWith(
@@ -350,9 +360,11 @@ describe('Knowledge plan source preparation and explicit confirmation', () => {
     expect(request.items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          id: row.id,
+          id: expect.stringContaining(row.id),
           question_type: 'MULTIPLE_CHOICE',
           question_format: 'APPLYING',
+          objective: expect.any(String),
+          knowledge_title: expect.any(String),
         }),
       ]),
     );
@@ -442,7 +454,7 @@ describe('Knowledge plan source preparation and explicit confirmation', () => {
   it('refuses to approve or generate a matrix that no longer adds up to the batch', async () => {
     await service.prepareDue();
     if (!plan.matrix) throw new Error('Fixture matrix missing');
-    plan.matrix.rows[0].counts.KNOWLEDGE = 1;
+    plan.matrix.rows[0].counts.KNOWLEDGE += 1;
     await expect(
       service.approve(owner, id, { revision: plan.revision }),
     ).rejects.toThrow('PLAN_MATRIX_TOTAL_MISMATCH');

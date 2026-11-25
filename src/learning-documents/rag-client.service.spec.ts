@@ -137,6 +137,8 @@ describe('RAG generation failure diagnostics', () => {
         source_units: [{ kind: 'PAGE', position: 7 }],
         question_type: 'MULTIPLE_CHOICE' as const,
         question_format: 'APPLYING' as const,
+        knowledge_title: 'Stacks',
+        objective: 'Apply LIFO to determine the result of a push/pop sequence.',
       },
     ],
     ocr_candidate_units: [7],
@@ -179,6 +181,10 @@ describe('RAG generation failure diagnostics', () => {
     { items: [{ ...checked, id: 'foreign' }] },
     { items: [{ ...checked, fact_count: undefined }] },
     { items: [{ ...checked, status: 'unknown' }] },
+    { items: [{ ...checked, excerpt: 'x'.repeat(601) }] },
+    { items: [{ ...checked, reason: 'x'.repeat(81) }] },
+    { items: [{ ...checked, reason: { private: 'unsupported' } }] },
+    { items: [{ ...checked, private_key: 'forbidden' }] },
   ])(
     'rejects missing, duplicate, foreign or malformed evidence results: %j',
     async ({ items }) => {
@@ -196,6 +202,31 @@ describe('RAG generation failure diagnostics', () => {
         code: 'RAG_OUTPUT_INVALID',
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    {
+      status: 'OBJECTIVE_MISMATCH',
+      reason: 'OBJECTIVE_TOPIC_MISMATCH',
+      excerpt: 'A queue removes the oldest item first.',
+    },
+    { status: 'NO_TEXT', reason: null, excerpt: '' },
+    { status: 'OK', reason: 'OK', excerpt: 'x'.repeat(600) },
+  ])(
+    'accepts bounded optional evidence metadata without changing the result: %j',
+    async (metadata) => {
+      const response = {
+        contract_version: 'knowledge-evidence-check.v1',
+        index_id: checkBody.index_id,
+        items: [{ ...checked, ...metadata }],
+      };
+      fetchMock.mockResolvedValue(
+        new Response(JSON.stringify(response), {
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await expect(client.evidenceCheck(checkBody)).resolves.toEqual(response);
     },
   );
 

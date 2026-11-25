@@ -25,6 +25,9 @@ import {
   buildMatrix,
   disambiguateSiblings,
   freezeMatrix,
+  expandPlanItems,
+  matchesMatrixConfigs,
+  matrixWarnings,
   matrixTotal,
   outlineSchema,
   planMatrixSchema,
@@ -95,6 +98,9 @@ export class KnowledgePlanService {
       ...plan,
       question_configs,
       target_total: this.targetTotal(question_configs),
+      planning_warnings: matrix.success
+        ? this.warnings(matrix.data, question_configs)
+        : [],
       chapter_matches: matrix.success
         ? await this.repository.matches(owner, plan.topic_id, matrix.data)
         : [],
@@ -208,10 +214,19 @@ export class KnowledgePlanService {
     return this.get(owner, id);
   }
 
+  private warnings(matrix: PlanMatrix, configs: unknown): string[] {
+    const parsed = questionConfigsSchema.safeParse(configs);
+    return parsed.success ? matrixWarnings(matrix, parsed.data) : [];
+  }
+
   private assertBatchTotal(matrix: PlanMatrix, configs: unknown) {
-    const target = this.targetTotal(configs);
-    if (target !== null && matrixTotal(matrix.rows) !== target)
+    const parsed = questionConfigsSchema.safeParse(configs);
+    if (!parsed.success)
+      throw new ConflictException('PLAN_MATRIX_CONFIG_MISMATCH');
+    if (matrixTotal(matrix.rows) !== totalQuestionCount(parsed.data))
       throw new ConflictException('PLAN_MATRIX_TOTAL_MISMATCH');
+    if (!matchesMatrixConfigs(matrix, parsed.data))
+      throw new ConflictException('PLAN_MATRIX_CONFIG_MISMATCH');
   }
 
   /** Approval freezes the matrix only; no chapters/questions are created here. */
@@ -221,24 +236,65 @@ export class KnowledgePlanService {
     const plan = await this.repository.owned(owner, id);
     if (plan.status !== 'REVIEW_REQUIRED')
       throw new ConflictException('Plan is not awaiting approval');
+    if (plan.revision !== parsed.data.revision)
+      throw new ConflictException('Plan revision changed');
     const matrix = planMatrixSchema.parse(plan.matrix);
     this.validateUnits(matrix, outlineSchema.parse(plan.content_map));
     this.assertBatchTotal(matrix, plan.question_configs);
-    await this.assertEvidence(plan, matrix);
+    const items = await this.checkEvidence(plan, matrix);
+    const details = items.filter((item) => item.status !== 'OK');
+    if (details.length)
+      throw new ConflictException({
+        statusCode: 409,
+        error: 'Conflict',
+        code: 'PLAN_EVIDENCE_INSUFFICIENT',
+        message:
+          'Some plan slots lack complete or sufficiently substantive evidence; review source pages, OCR, objectives, question type and cognitive level',
+        details,
+      });
     await this.repository.edit(owner, id, parsed.data.revision, matrix, true);
     return this.get(owner, id);
   }
 
-  /** Require complete, substantive evidence at each row's highest requested cognitive level. */
-  private async assertEvidence(
-    plan: {
-      created_by: string;
-      source_version_id: string;
-      source_index_id?: string | null;
-      source_profile_id?: string | null;
-    },
+  /** Inspect one saved revision without edits, approval, extraction, embedding or generation. */
+  async evidencePreview(owner: string, id: string, revision: number) {
+    if (!revisionSchema.safeParse({ revision }).success)
+      throw new BadRequestException('Invalid revision');
+    const plan = await this.repository.owned(owner, id);
+    if (plan.revision !== revision)
+      throw new ConflictException('Plan revision changed');
+    if (!['REVIEW_REQUIRED', 'APPROVED'].includes(plan.status))
+      throw new ConflictException('Plan is not ready for evidence review');
+    const matrix = planMatrixSchema.parse(plan.matrix);
+    this.validateUnits(matrix, outlineSchema.parse(plan.content_map));
+    const items = await this.checkEvidence(plan, matrix);
+    const warnings = this.warnings(matrix, plan.question_configs);
+    return {
+      plan_id: id,
+      revision,
+      evidence_sufficient: items.every((item) => item.status === 'OK'),
+      request_satisfied:
+        questionConfigsSchema.safeParse(plan.question_configs).success &&
+        !warnings.includes('PLAN_MATRIX_CONFIG_MISMATCH'),
+      warnings,
+      items,
+    };
+  }
+
+  /** Check every frozen slot at its own cognitive level; approval never trusts a cached preview. */
+  private async checkEvidence(
+    plan: Awaited<ReturnType<KnowledgePlanRepository['owned']>>,
     matrix: PlanMatrix,
   ) {
+    const slots = expandPlanItems(freezeMatrix(plan.id, plan.revision, matrix));
+    const requested = slots.map((item, index) => ({
+      id: `${item.id}/${index + 1}`,
+      source_units: item.source_units,
+      question_type: item.question_type,
+      question_format: item.question_format,
+      objective: item.objective,
+      knowledge_title: item.knowledge_title,
+    }));
     let result: Awaited<ReturnType<RagClient['evidenceCheck']>>;
     try {
       if (!plan.source_index_id || !plan.source_profile_id)
@@ -255,15 +311,7 @@ export class KnowledgePlanService {
         profile_id: plan.source_profile_id,
         ocr_candidate_units: quality.ocr_candidate_units,
         ocr_pages: quality.ocr_pages,
-        items: matrix.rows.map((row) => ({
-          id: row.id,
-          source_units: row.source_units,
-          question_type: row.question_type,
-          question_format:
-            (
-              ['ADVANCED', 'APPLYING', 'UNDERSTANDING', 'KNOWLEDGE'] as const
-            ).find((level) => row.counts[level] > 0) ?? 'KNOWLEDGE',
-        })),
+        items: requested,
       });
     } catch {
       throw new ServiceUnavailableException({
@@ -275,27 +323,45 @@ export class KnowledgePlanService {
         retryable: true,
       });
     }
-    const names = new Map(matrix.nodes.map((node) => [node.id, node.name]));
-    const rowNode = new Map(matrix.rows.map((row) => [row.id, row.node_id]));
-    const details = result.items
-      .filter((item) => item.status !== 'OK')
-      .map((item) => ({
-        row_id: item.id,
-        node_name: names.get(rowNode.get(item.id) ?? '') ?? '',
-        body_chars: item.body_chars,
-        substantive_chars: item.substantive_chars,
-        fact_count: item.fact_count,
-        status: item.status,
-      }));
-    if (details.length)
-      throw new ConflictException({
-        statusCode: 409,
-        error: 'Conflict',
-        code: 'PLAN_EVIDENCE_INSUFFICIENT',
-        message:
-          'Some plan rows lack complete or sufficiently substantive evidence; review source pages, OCR, question type and cognitive level',
-        details,
-      });
+    // Do not disclose source excerpts after revocation or return results for an edited revision.
+    const current = await this.repository.owned(plan.created_by, plan.id);
+    if (
+      current.revision !== plan.revision ||
+      current.status !== plan.status ||
+      current.source_index_id !== plan.source_index_id ||
+      current.source_profile_id !== plan.source_profile_id ||
+      current.source_version_id !== plan.source_version_id
+    )
+      throw new ConflictException('Plan changed during evidence check');
+    const checked = new Map(result.items.map((item) => [item.id, item]));
+    return requested.map((request, index) => {
+      const evidence = checked.get(request.id);
+      if (!evidence)
+        throw new ServiceUnavailableException(
+          'PLAN_EVIDENCE_CHECK_UNAVAILABLE',
+        );
+      return {
+        slot: index + 1,
+        row_id: slots[index].id.split('/')[0],
+        item_id: slots[index].id,
+        node_id: slots[index].node_id,
+        node_name: request.knowledge_title,
+        knowledge_title: request.knowledge_title,
+        objective: request.objective,
+        question_type: request.question_type,
+        question_format: request.question_format,
+        source_units: request.source_units,
+        status: evidence.status,
+        body_chars: evidence.body_chars,
+        unit_count: evidence.unit_count,
+        substantive_chars: evidence.substantive_chars,
+        fact_count: evidence.fact_count,
+        ...(evidence.excerpt !== undefined
+          ? { excerpt: evidence.excerpt }
+          : {}),
+        ...(evidence.reason !== undefined ? { reason: evidence.reason } : {}),
+      };
+    });
   }
 
   /** Build a source-pinned generation command exclusively from the approved stored revision. */

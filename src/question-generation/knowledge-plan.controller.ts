@@ -27,6 +27,7 @@ import {
   ApiCookieAuth,
   ApiHeader,
   ApiOperation,
+  ApiQuery,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
@@ -96,6 +97,32 @@ export class KnowledgePlanController {
   })
   get(@Req() req: LecturerRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.plans.get(req.user.id, id);
+  }
+
+  @Get(':id/evidence-preview')
+  @ApiOperation({
+    summary: 'Check saved plan evidence without confirming or generating',
+  })
+  @ApiQuery({ name: 'revision', required: true, type: Number })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Revision-scoped slot evidence and planning warnings; no writes',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Plan revision changed or not ready for review',
+  })
+  @ApiResponse({
+    status: 503,
+    description: 'PLAN_EVIDENCE_CHECK_UNAVAILABLE; no approval',
+  })
+  evidencePreview(
+    @Req() req: LecturerRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('revision', ParseIntPipe) revision: number,
+  ) {
+    return this.plans.evidencePreview(req.user.id, id, revision);
   }
 
   @ApiBody({ type: EditKnowledgePlanDto })

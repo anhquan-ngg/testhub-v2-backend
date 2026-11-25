@@ -151,11 +151,14 @@ export const evidenceCheckSchema = z
               'OCR_INCOMPLETE',
               'INSUFFICIENT_DEPTH',
               'SOURCE_MISSING',
+              'OBJECTIVE_MISMATCH',
             ]),
             body_chars: z.number().int().min(0),
             unit_count: z.number().int().min(0),
             substantive_chars: z.number().int().min(0),
             fact_count: z.number().int().min(0),
+            excerpt: z.string().max(600).nullable().optional(),
+            reason: z.string().max(80).nullable().optional(),
           })
           .strict(),
       )
@@ -291,11 +294,46 @@ export function matrixTotal(rows: PlanMatrix['rows']): number {
   );
 }
 
-/**
- * Distribute the batch's question slots over the leaf chapters. The result
- * always totals exactly the requested batch size, so it is safe to rebuild
- * after the chapter list changed.
- */
+function leafGroups(nodes: PlanNode[]): PlanNode[][] {
+  const ordered = topologicalNodes(nodes);
+  const children = new Map<string | null, PlanNode[]>();
+  for (const node of ordered) {
+    const siblings = children.get(node.parent_id) ?? [];
+    siblings.push(node);
+    children.set(node.parent_id, siblings);
+  }
+  let roots = children.get(null) ?? [];
+  // A document wrapper (including a unary chain) is not a coverage group.
+  while (roots.length === 1 && children.has(roots[0].id))
+    roots = children.get(roots[0].id) ?? [];
+  const groupByNode = new Map(roots.map((node, index) => [node.id, index]));
+  const groups = roots.map(() => [] as PlanNode[]);
+  for (const node of ordered) {
+    const group =
+      groupByNode.get(node.id) ??
+      (node.parent_id ? groupByNode.get(node.parent_id) : undefined);
+    if (group === undefined) continue;
+    groupByNode.set(node.id, group);
+    if (!children.has(node.id)) groups[group].push(node);
+  }
+  return groups;
+}
+
+/** Derive an actionable task for one cognitive level, without inventing source facts. */
+export function cognitiveObjective(
+  name: string,
+  level: QuestionFormat,
+): string {
+  const tasks: Record<QuestionFormat, string> = {
+    KNOWLEDGE: `Nhận diện định nghĩa, thuật ngữ hoặc đặc điểm của ${name} được nêu trực tiếp trong tài liệu.`,
+    UNDERSTANDING: `Giải thích ý nghĩa, phân biệt các khái niệm hoặc xác định quan hệ nguyên nhân - kết quả của ${name} dựa trên tài liệu.`,
+    APPLYING: `Vận dụng quy tắc hoặc quy trình của ${name} trong tài liệu để giải quyết một tình huống cụ thể và xác định kết quả.`,
+    ADVANCED: `Phân tích và kết hợp các dữ kiện của ${name} trong tài liệu để so sánh phương án, đánh giá điều kiện áp dụng và chọn kết luận có căn cứ.`,
+  };
+  return tasks[level];
+}
+
+/** Balance top-level coverage first, then leaf/source diversity, preserving every requested type and level. */
 export function buildMatrix(
   nodes: Array<Pick<PlanNode, 'id' | 'parent_id' | 'name' | 'source_units'>>,
   configs: QuestionConfig[],
@@ -306,38 +344,159 @@ export function buildMatrix(
     name,
     source_units,
   }));
-  if (new Set(plain.map((node) => node.id)).size !== plain.length)
+  let groups: PlanNode[][];
+  try {
+    if (new Set(plain.map((node) => node.id)).size !== plain.length)
+      throw new PlanOutlineInvalidError();
+    plain.forEach((node) => planNodeSchema.parse(node));
+    groups = leafGroups(plain);
+  } catch {
     throw new PlanOutlineInvalidError();
-  const parents = new Set(plain.map((node) => node.parent_id));
-  const leaves = plain.filter((node) => !parents.has(node.id));
+  }
   const slots = expandQuestionConfigs(configs);
-  const used = Math.min(leaves.length, slots.length);
+  const used = Math.min(groups.length, slots.length);
   if (!used) throw new PlanOutlineInvalidError();
   const selected = Array.from(
     { length: used },
-    (_, index) => leaves[Math.floor((index * leaves.length) / used)],
+    (_, index) => groups[Math.floor((index * groups.length) / used)],
   );
-  const grouped = new Map<string, PlanMatrix['rows'][number]>();
+  const nodeUses = new Map<string, number>();
+  const unitUses = new Map<string, number>();
+  const overlap = (node: PlanNode) =>
+    node.source_units.reduce(
+      (sum, unit) => sum + (unitUses.get(`${unit.kind}:${unit.position}`) ?? 0),
+      0,
+    ) / node.source_units.length;
+  const rows: PlanMatrix['rows'] = [];
+  let previousKey = '';
   for (const [index, slot] of slots.entries()) {
-    const node = selected[index % selected.length];
-    const key = `${node.id}/${slot.question_type}`;
-    const row = grouped.get(key) ?? {
-      id: randomUUID(),
-      node_id: node.id,
-      question_type: slot.question_type,
-      objective: `Kiểm tra kiến thức về ${node.name}`.slice(0, 400),
-      source_units: node.source_units,
-      counts: { KNOWLEDGE: 0, UNDERSTANDING: 0, APPLYING: 0, ADVANCED: 0 },
-    };
+    const group = selected[index % selected.length];
+    const node = group.reduce((best, candidate) => {
+      const difference =
+        (nodeUses.get(candidate.id) ?? 0) - (nodeUses.get(best.id) ?? 0);
+      return difference < 0 ||
+        (difference === 0 && overlap(candidate) < overlap(best))
+        ? candidate
+        : best;
+    });
+    nodeUses.set(node.id, (nodeUses.get(node.id) ?? 0) + 1);
+    for (const unit of node.source_units) {
+      const key = `${unit.kind}:${unit.position}`;
+      unitUses.set(key, (unitUses.get(key) ?? 0) + 1);
+    }
+    // Only merge adjacent identical cells: freezing must preserve the requested slot order.
+    const key = `${node.id}/${slot.question_type}/${slot.question_format}`;
+    const row =
+      key === previousKey
+        ? rows[rows.length - 1]
+        : {
+            id: randomUUID(),
+            node_id: node.id,
+            question_type: slot.question_type,
+            objective: cognitiveObjective(node.name, slot.question_format),
+            source_units: node.source_units,
+            counts: {
+              KNOWLEDGE: 0,
+              UNDERSTANDING: 0,
+              APPLYING: 0,
+              ADVANCED: 0,
+            },
+          };
+    if (key !== previousKey) rows.push(row);
     row.counts[slot.question_format]++;
-    grouped.set(key, row);
+    previousKey = key;
   }
-  const parsed = planMatrixSchema.safeParse({
-    nodes: plain,
-    rows: [...grouped.values()],
-  });
+  const parsed = planMatrixSchema.safeParse({ nodes: plain, rows });
   if (!parsed.success) throw new PlanOutlineInvalidError();
   return parsed.data;
+}
+
+/** Compare exact type/cognitive quotas; never silently lower a requested level or change its type. */
+export function matchesMatrixConfigs(
+  matrix: PlanMatrix,
+  configs: QuestionConfig[],
+): boolean {
+  const expected = new Map<string, number>();
+  for (const config of configs) {
+    const key = `${config.question_type}/${config.question_format}`;
+    expected.set(key, (expected.get(key) ?? 0) + config.count);
+  }
+  const actual = new Map<string, number>();
+  for (const row of matrix.rows) {
+    for (const level of levels) {
+      if (!row.counts[level]) continue;
+      const key = `${row.question_type}/${level}`;
+      actual.set(key, (actual.get(key) ?? 0) + row.counts[level]);
+    }
+  }
+  return (
+    expected.size === actual.size &&
+    [...expected].every(([key, count]) => actual.get(key) === count)
+  );
+}
+
+/** Surface coverage, repeated scopes and changed requests without modifying a saved proposal. */
+export function matrixWarnings(
+  matrix: PlanMatrix,
+  configs: QuestionConfig[],
+): string[] {
+  const warnings: string[] = [];
+  const selected = new Set(matrix.rows.map((row) => row.node_id));
+  const groups = leafGroups(matrix.nodes);
+  // Edited matrices may deliberately allocate a non-leaf; count its ancestor group too.
+  const parents = new Map(
+    matrix.nodes.map((node) => [node.id, node.parent_id]),
+  );
+  const ancestors = (id: string) => {
+    const result = new Set<string>();
+    let current: string | null | undefined = id;
+    while (current) {
+      result.add(current);
+      current = parents.get(current);
+    }
+    return result;
+  };
+  const selectedPaths = [...selected].map(ancestors);
+  if (
+    groups.some(
+      (group) =>
+        !group.some((node) => {
+          const path = ancestors(node.id);
+          return selectedPaths.some(
+            (selectedPath) =>
+              selectedPath.has(node.id) ||
+              [...selected].some((id) => path.has(id)),
+          );
+        }),
+    )
+  )
+    warnings.push('PLAN_TOP_LEVEL_COVERAGE_INCOMPLETE');
+  if (groups.flat().some((node) => !selected.has(node.id)))
+    warnings.push('PLAN_LEAF_COVERAGE_INCOMPLETE');
+  const scopes = new Set<string>();
+  for (const row of matrix.rows) {
+    const scope = row.source_units
+      .map((unit) => `${unit.kind}:${unit.position}`)
+      .sort()
+      .join('|');
+    if (
+      scopes.has(scope) ||
+      levels.reduce((sum, level) => sum + row.counts[level], 0) > 1
+    ) {
+      if (!warnings.includes('PLAN_SHARED_SOURCE_SCOPE'))
+        warnings.push('PLAN_SHARED_SOURCE_SCOPE');
+    }
+    scopes.add(scope);
+  }
+  if (!matchesMatrixConfigs(matrix, configs))
+    warnings.push('PLAN_MATRIX_CONFIG_MISMATCH');
+  if (
+    matrix.rows.some(
+      (row) => row.counts.APPLYING > 0 || row.counts.ADVANCED > 0,
+    )
+  )
+    warnings.push('PLAN_HIGHER_COGNITION_REQUIRES_EVIDENCE');
+  return warnings;
 }
 
 /** Raised when the AI outline cannot become a valid plan matrix; maps to PLAN_OUTLINE_INVALID. */
