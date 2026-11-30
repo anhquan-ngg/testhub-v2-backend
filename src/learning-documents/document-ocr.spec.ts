@@ -147,8 +147,16 @@ function admissionFixture() {
             return Promise.resolve(
               children.find(
                 (child) =>
+                  args.where.AND?.every((item) => {
+                    const value = item.ocr_request.equals;
+                    return (
+                      child.ocr_request[
+                        item.ocr_request.path[0] as keyof OcrRequest
+                      ] === (value === Prisma.JsonNull ? null : value)
+                    );
+                  }) &&
                   child.ocr_request.retry_of_version_id ===
-                  (retry === Prisma.JsonNull ? null : retry),
+                    (retry === Prisma.JsonNull ? null : retry),
               ) ?? null,
             );
           }
@@ -198,6 +206,46 @@ function admissionFixture() {
 }
 
 describe('Explicit OCR admission (offline transactional repository)', () => {
+  it('canonicalizes mixed-case first and retry replay identities without allocating extra OCR work', async () => {
+    const fixture = admissionFixture();
+    const mixedPlan = 'aBcDeFab-2222-4222-8222-222222222222';
+    const first = await fixture.repository.requestPlanOcr(owner, mixedPlan, 2);
+    expect(
+      await fixture.repository.requestPlanOcr(
+        owner,
+        mixedPlan.toUpperCase(),
+        2,
+      ),
+    ).toEqual(first);
+    expect(fixture.children[0].ocr_request).toMatchObject({
+      origin_plan_id: mixedPlan.toLowerCase(),
+      retry_of_version_id: null,
+    });
+    const failed = fixture.children[0];
+    failed.status = 'PARTIAL';
+    failed.unit_count = 2;
+    failed.ocr_request.status = 'INCOMPLETE';
+    failed.artifact_key = 'checkpoint';
+    failed.artifact_sha256 = 'b'.repeat(64);
+    const retry = await fixture.repository.requestPlanOcr(
+      owner,
+      mixedPlan.toUpperCase(),
+      2,
+      first.version_id.toUpperCase(),
+    );
+    expect(
+      await fixture.repository.requestPlanOcr(
+        owner,
+        mixedPlan.toLowerCase(),
+        2,
+        first.version_id.toLowerCase(),
+      ),
+    ).toEqual(retry);
+    expect(fixture.children[1].ocr_request.retry_of_version_id).toBe(
+      first.version_id.toLowerCase(),
+    );
+    expect(fixture.tx.learningDocumentVersion.create).toHaveBeenCalledTimes(2);
+  });
   it('serializes same-revision clicks and creates one unique pinned child without modifying its parent', async () => {
     const fixture = admissionFixture();
     const before = structuredClone(fixture.source);
@@ -224,6 +272,19 @@ describe('Explicit OCR admission (offline transactional repository)', () => {
     expect(
       fixture.locks.slice(1).some((lock) => lock.includes('knowledge_plans')),
     ).toBe(true);
+  });
+  it('rejects explicit retry of an oversized retained OCR checkpoint before reserving another child', async () => {
+    const fixture = admissionFixture();
+    const first = await fixture.repository.requestPlanOcr(owner, planId, 2);
+    Object.assign(fixture.children[0], {
+      status: 'OCR_REQUIRED',
+      warnings: ['OCR_REQUIRED', 'TEXT_LIMIT'],
+    });
+    fixture.children[0].ocr_request.status = 'INCOMPLETE';
+    await expect(
+      fixture.repository.requestPlanOcr(owner, planId, 2, first.version_id),
+    ).rejects.toThrow('DOCUMENT_OCR_NOT_RETRYABLE');
+    expect(fixture.tx.learningDocumentVersion.create).toHaveBeenCalledTimes(1);
   });
   it('rejects stale revisions, inaccessible plans and quota overflow before allocating a version', async () => {
     const stale = admissionFixture();
@@ -320,14 +381,160 @@ describe('Explicit OCR admission (offline transactional repository)', () => {
 });
 
 describe('OCR checkpoint merge', () => {
+  it.each([999_999, 1_000_000, 1_000_001])(
+    'retains both paid transcripts at %i aggregate characters without relaxing consumer limits',
+    (characters) => {
+      const { ocrCheckpointSchema } = jest.requireActual<
+        typeof import('./document.contract')
+      >('./document.contract');
+      const retained = 'a'.repeat(600_000);
+      const added = 'b'.repeat(characters - retained.length);
+      const previous = extraction(
+        [retained, '', ''],
+        [{ position: 1, status: 'COMPLETED' }],
+      );
+      const current = extraction(
+        ['', added, ''],
+        [
+          { position: 2, status: 'COMPLETED' },
+          { position: 3, status: 'BUDGET_EXHAUSTED', reason: 'PAGE_LIMIT' },
+        ],
+      );
+      if (previous.quality) previous.quality.ocr_units = [1];
+      if (current.quality) current.quality.ocr_units = [2];
+      expect(extractionSchema.safeParse(previous).success).toBe(true);
+      expect(extractionSchema.safeParse(current).success).toBe(true);
+      const merged = mergeOcrCheckpoint({
+        previous,
+        current,
+        request: request([2, 3]),
+        attempted: [2, 3],
+      });
+      const overflow = characters > 1_000_000;
+      expect(merged.extraction.spans.map((span) => span.text)).toEqual([
+        retained,
+        added,
+        '',
+      ]);
+      expect(merged.extraction.quality?.ocr_units).toEqual([1, 2]);
+      expect(merged.extraction.quality?.ocr_pages).toEqual([
+        { position: 1, status: 'COMPLETED' },
+        { position: 2, status: 'COMPLETED' },
+        { position: 3, status: 'PENDING' },
+      ]);
+      expect(merged.pending).toBe(!overflow);
+      expect(merged.request.status).toBe(overflow ? 'INCOMPLETE' : 'PENDING');
+      expect(merged.extraction.status).toBe(
+        overflow ? 'OCR_REQUIRED' : 'PARTIAL',
+      );
+      expect(merged.extraction.warnings.includes('TEXT_LIMIT')).toBe(overflow);
+      expect(extractionSchema.safeParse(merged.extraction).success).toBe(
+        !overflow,
+      );
+      expect(
+        ocrCheckpointSchema.parse(
+          JSON.parse(JSON.stringify(merged.extraction)),
+        ),
+      ).toEqual(merged.extraction);
+      if (overflow) {
+        for (const status of ['PARTIAL', 'EXTRACTED']) {
+          expect(
+            ocrCheckpointSchema.safeParse({ ...merged.extraction, status })
+              .success,
+          ).toBe(false);
+        }
+        expect(
+          ocrCheckpointSchema.safeParse({ ...merged.extraction, warnings: [] })
+            .success,
+        ).toBe(false);
+      }
+    },
+  );
+  it('bounds retained overflow to two independently valid deliveries and rejects oversized usable states', () => {
+    const { ocrCheckpointSchema } = jest.requireActual<
+      typeof import('./document.contract')
+    >('./document.contract');
+    const previous = extraction(['a'.repeat(1_000_000), '', '']);
+    const current = extraction(
+      ['', 'b'.repeat(1_000_000), ''],
+      [{ position: 2, status: 'COMPLETED' }],
+    );
+    if (previous.quality) previous.quality.ocr_units = [1];
+    if (current.quality) current.quality.ocr_units = [2];
+    const merged = mergeOcrCheckpoint({
+      previous,
+      current,
+      request: request([2]),
+      attempted: [2],
+    });
+    expect(merged.request.status).toBe('INCOMPLETE');
+    expect(merged.pending).toBe(false);
+    expect(ocrCheckpointSchema.safeParse(merged.extraction).success).toBe(true);
+    expect(extractionSchema.safeParse(merged.extraction).success).toBe(false);
+    const oversized = structuredClone(merged.extraction);
+    oversized.spans[2].text = 'x';
+    expect(ocrCheckpointSchema.safeParse(oversized).success).toBe(false);
+  });
+  it('retains JSON-escaped transcripts beyond the ordinary artifact byte limit', () => {
+    const { DOCUMENT_OCR_CHECKPOINT_MAX_BYTES, DOCUMENT_RESULT_MAX_BYTES } =
+      jest.requireActual<typeof import('./document.contract')>(
+        './document.contract',
+      );
+    const text = '\u0001'.repeat(1_000_000);
+    const previous = extraction([text, '']);
+    const current = extraction(
+      ['', text],
+      [{ position: 2, status: 'COMPLETED' }],
+    );
+    if (previous.quality) previous.quality.ocr_units = [1];
+    if (current.quality) current.quality.ocr_units = [2];
+    const merged = mergeOcrCheckpoint({
+      previous,
+      current,
+      request: request([2]),
+      attempted: [2],
+    });
+    const bytes = Buffer.byteLength(JSON.stringify(merged.extraction), 'utf8');
+    expect(bytes).toBeGreaterThan(DOCUMENT_RESULT_MAX_BYTES);
+    expect(bytes).toBeLessThan(DOCUMENT_OCR_CHECKPOINT_MAX_BYTES);
+    expect(merged.extraction.spans.map((span) => span.text)).toEqual([
+      text,
+      text,
+    ]);
+  });
+  it('applies the aggregate limit to Unicode characters rather than UTF-16 code units', () => {
+    const previous = extraction(['\u{1F600}'.repeat(300_000), '']);
+    const current = extraction(
+      ['', 'b'.repeat(700_000)],
+      [{ position: 2, status: 'COMPLETED' }],
+    );
+    if (previous.quality) previous.quality.ocr_units = [1];
+    if (current.quality) current.quality.ocr_units = [2];
+    const merged = mergeOcrCheckpoint({
+      previous,
+      current,
+      request: request([2]),
+      attempted: [2],
+    });
+    expect(merged.extraction.status).toBe('EXTRACTED');
+    expect(merged.request.status).toBe('COMPLETED');
+    expect(extractionSchema.safeParse(merged.extraction).success).toBe(true);
+  });
   it('preserves added transcripts and terminal NO_TEXT across a later smaller-cap delivery', () => {
     const previous = extraction(
-      ['base\nRetained OCR transcript', 'base', 'pending'],
-      [{ position: 1, status: 'COMPLETED' }],
+      ['base\nRetained OCR transcript', 'base', 'pending', ''],
+      [
+        { position: 1, status: 'COMPLETED' },
+        {
+          position: 4,
+          status: 'NO_TEXT',
+          reason: 'NO_ADDITIONAL_TEXT',
+        },
+      ],
     );
     if (previous.quality) previous.quality.ocr_units = [1];
     const current = extraction(
-      ['base', 'base\nNew OCR transcript', 'pending'],
+      ['base', 'base\nNew OCR transcript', 'pending', ''],
       [
         { position: 2, status: 'COMPLETED', reason: null },
         { position: 3, status: 'BUDGET_EXHAUSTED', reason: 'PAGE_LIMIT' },
@@ -346,6 +553,7 @@ describe('OCR checkpoint merge', () => {
       'base\nRetained OCR transcript',
       'base\nNew OCR transcript',
       'pending',
+      '',
     ]);
     expect(merged.extraction.quality?.ocr_units).toEqual([1, 2]);
     expect(merged.request.pages).toEqual([
@@ -355,6 +563,13 @@ describe('OCR checkpoint merge', () => {
     expect(merged.extraction.quality?.ocr_pages).toContainEqual({
       position: 1,
       status: 'COMPLETED',
+    });
+    // A previous terminal NO_TEXT page is untouched by this delivery's
+    // attempted positions and must keep its status and reason.
+    expect(merged.extraction.quality?.ocr_pages).toContainEqual({
+      position: 4,
+      status: 'NO_TEXT',
+      reason: 'NO_ADDITIONAL_TEXT',
     });
   });
   it.each([
@@ -565,6 +780,61 @@ describe('OCR durable extraction deliveries', () => {
       deliveries: 2,
       status: 'COMPLETED',
     });
+  });
+  it('retains oversized paid transcripts as a terminal checkpoint and prevents another paid delivery', async () => {
+    const test = fixture([1, 2]);
+    const prior = extraction(['\u0001'.repeat(900_000), '']);
+    if (prior.quality) prior.quality.ocr_units = [1];
+    const artifact = Buffer.from(JSON.stringify(prior));
+    test.repository.source.mockResolvedValue({
+      ...test.version,
+      artifact_key: 'original/artifact',
+      artifact_sha256: createHash('sha256').update(artifact).digest('hex'),
+    });
+    test.storage.getBoundedObject.mockImplementation((key: string) =>
+      Promise.resolve(key.includes('artifact') ? artifact : bytes),
+    );
+    test.client.extract.mockResolvedValue(
+      extraction(
+        ['', '\u0002'.repeat(900_000)],
+        [
+          { position: 1, status: 'NO_TEXT', reason: 'NO_ADDITIONAL_TEXT' },
+          { position: 2, status: 'COMPLETED' },
+        ],
+      ),
+    );
+    await test.execution.process(parentId);
+    const [, checkpoint] = test.storage.putBoundedObject.mock.calls[1] as [
+      string,
+      Buffer,
+    ];
+    const [, , saved] = test.repository.finish.mock.calls[0] as [
+      string,
+      string,
+      Record<string, unknown>,
+    ];
+    expect(saved).toMatchObject({
+      status: 'OCR_REQUIRED',
+      error_code: 'DOCUMENT_TEXT_LIMIT',
+      ocr_request: { status: 'INCOMPLETE' },
+    });
+    const retained = JSON.parse(checkpoint.toString('utf8')) as Extraction;
+    expect(retained.spans.map((span) => span.text.length)).toEqual([
+      900_000, 900_000,
+    ]);
+    expect(checkpoint.byteLength).toBeGreaterThan(8 * 1024 * 1024);
+    Object.assign(test.version, saved);
+    test.storage.getBoundedObject.mockImplementation((key: string) =>
+      Promise.resolve(key === saved.artifact_key ? checkpoint : bytes),
+    );
+    await test.execution.process(parentId);
+    expect(test.client.extract).toHaveBeenCalledTimes(1);
+    expect(test.repository.finish).toHaveBeenLastCalledWith(
+      parentId,
+      expect.any(String),
+      containing({ status: 'OCR_REQUIRED', error_code: 'DOCUMENT_TEXT_LIMIT' }),
+      owner,
+    );
   });
   it('does not automatically retry paid OCR after a transient timeout', async () => {
     const test = fixture([1, 2]);

@@ -818,6 +818,7 @@ model LearningDocumentVersion {
   source_key           String?                   @unique
   source_sha256        String?                   @db.Char(64)
   artifact_key         String?                   @unique
+  superseded_artifact_keys String[]               @default([])
   artifact_sha256      String?                   @db.Char(64)
   parser_version       String?
   unit_count           Int?

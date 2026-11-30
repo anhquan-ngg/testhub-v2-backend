@@ -304,13 +304,17 @@ export class KnowledgePlanService {
         plan.source_version_id,
       );
       if (!source) throw new DocumentProcessingError('RAG_OUTPUT_INVALID');
-      const quality = extractionQualitySchema.parse(source.quality);
+      // Legacy extractions have no OCR metadata; still check their indexed evidence.
+      const quality =
+        source.quality === null
+          ? null
+          : extractionQualitySchema.parse(source.quality);
       result = await this.client.evidenceCheck({
         owner_id: plan.created_by,
         index_id: plan.source_index_id,
         profile_id: plan.source_profile_id,
-        ocr_candidate_units: quality.ocr_candidate_units,
-        ocr_pages: quality.ocr_pages,
+        ocr_candidate_units: quality?.ocr_candidate_units ?? [],
+        ocr_pages: quality?.ocr_pages ?? [],
         items: requested,
       });
     } catch {

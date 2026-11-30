@@ -313,6 +313,47 @@ describe('Knowledge plan source preparation and explicit confirmation', () => {
     });
     expect(repository.edit).not.toHaveBeenCalled();
   });
+  it('checks legacy null-quality evidence with empty OCR metadata before approval', async () => {
+    await service.prepareDue();
+    const source = (await documents.source()) as Record<string, unknown>;
+    documents.source.mockResolvedValueOnce({ ...source, quality: null });
+    await expect(
+      service.approve(owner, id, { revision: 1 }),
+    ).resolves.toMatchObject({
+      status: 'APPROVED',
+    });
+    expect(client.evidenceCheck).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ocr_candidate_units: [],
+        ocr_pages: [],
+      }),
+    );
+    expect(repository.edit).toHaveBeenCalledTimes(1);
+  });
+  it('still rejects insufficient evidence when legacy quality is null', async () => {
+    await service.prepareDue();
+    const source = (await documents.source()) as Record<string, unknown>;
+    documents.source.mockResolvedValueOnce({ ...source, quality: null });
+    client.evidenceCheck.mockImplementationOnce(
+      (body: { index_id: string; items: Array<{ id: string }> }) =>
+        Promise.resolve({
+          contract_version: 'knowledge-evidence-check.v1',
+          index_id: body.index_id,
+          items: body.items.map((item) => ({
+            id: item.id,
+            status: 'NO_TEXT',
+            body_chars: 0,
+            unit_count: 0,
+          })),
+        }),
+    );
+    await expect(
+      service.approve(owner, id, { revision: 1 }),
+    ).rejects.toMatchObject({
+      response: { code: 'PLAN_EVIDENCE_INSUFFICIENT' },
+    });
+    expect(repository.edit).not.toHaveBeenCalled();
+  });
   it('fails closed when the checker or pinned extraction is unavailable, without changing the plan', async () => {
     await service.prepareDue();
     client.evidenceCheck.mockRejectedValueOnce(new Error('down'));

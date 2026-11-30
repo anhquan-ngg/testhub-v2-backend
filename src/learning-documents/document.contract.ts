@@ -2,6 +2,11 @@ import { z } from 'zod';
 
 export const DOCUMENT_MAX_BYTES = 20 * 1024 * 1024;
 export const DOCUMENT_RESULT_MAX_BYTES = 8 * 1024 * 1024;
+export const DOCUMENT_TEXT_MAX_CHARS = 1_000_000;
+// One bounded prior checkpoint plus one bounded provider response; never reusable.
+export const DOCUMENT_OCR_CHECKPOINT_MAX_CHARS = 2 * DOCUMENT_TEXT_MAX_CHARS;
+// JSON can escape each retained character as six bytes; allow bounded metadata too.
+export const DOCUMENT_OCR_CHECKPOINT_MAX_BYTES = 16 * 1024 * 1024;
 export const DOCUMENT_QUEUE = 'ai-document-processing';
 export const DOCUMENT_JOB = 'extract';
 export const DOCUMENT_LEASE_MS = 120_000;
@@ -156,7 +161,7 @@ export const extractionQualitySchema = z
   .strict();
 export type ExtractionQuality = z.infer<typeof extractionQualitySchema>;
 
-export const extractionSchema = z
+const extractionObjectSchema = z
   .object({
     contract_version: z.literal('document-extraction.v1'),
     source_type: z.enum(['PDF', 'PPTX']),
@@ -175,7 +180,7 @@ export const extractionSchema = z
           .object({
             kind: z.enum(['PAGE', 'SLIDE', 'NOTES']),
             position: z.number().int().min(1).max(500),
-            text: z.string().max(1_000_000),
+            text: z.string().max(DOCUMENT_TEXT_MAX_CHARS),
           })
           .strict(),
       )
@@ -188,13 +193,30 @@ export const extractionSchema = z
           'OCR_REQUIRED',
           'PARTIAL_EXTRACTION',
           'NO_USABLE_TEXT',
+          'TEXT_LIMIT',
         ]),
       )
-      .max(4),
+      .max(5),
     quality: extractionQualitySchema.optional(),
   })
-  .strict()
-  .superRefine((v, ctx) => {
+  .strict();
+
+/** Count Unicode characters using the same aggregate limit as parser responses. */
+export function extractionTextLength(
+  extraction: Pick<z.infer<typeof extractionObjectSchema>, 'spans'>,
+): number {
+  return extraction.spans.reduce(
+    (total, span) => total + Array.from(span.text).length,
+    0,
+  );
+}
+
+function checkedExtractionSchema(allowOcrOverflow: boolean) {
+  return extractionObjectSchema.superRefine((v, ctx) => {
+    const textLength = extractionTextLength(v);
+    const overflow = textLength > DOCUMENT_TEXT_MAX_CHARS;
+    const markedOverflow =
+      v.status === 'OCR_REQUIRED' && v.warnings.includes('TEXT_LIMIT');
     const base = v.source_type === 'PDF' ? 'PAGE' : 'SLIDE';
     const units = v.spans
       .filter((s) => s.kind === base)
@@ -215,7 +237,9 @@ export const extractionSchema = z
               s.kind === 'NOTES'
             )),
       ) ||
-      v.spans.reduce((n, s) => n + Array.from(s.text).length, 0) > 1_000_000 ||
+      textLength > DOCUMENT_OCR_CHECKPOINT_MAX_CHARS ||
+      (overflow && !(allowOcrOverflow && markedOverflow)) ||
+      (v.warnings.includes('TEXT_LIMIT') && !markedOverflow) ||
       (v.status !== 'OCR_REQUIRED' && !v.spans.some((s) => s.text.trim())) ||
       (v.status === 'PARTIAL' &&
         !v.quality?.ocr_suspected_units.length &&
@@ -238,5 +262,12 @@ export const extractionSchema = z
         message: 'Invalid source manifest',
       });
   });
+}
+
+/** Consumer/parser contract: oversized manifests must never feed plans or RAG. */
+export const extractionSchema = checkedExtractionSchema(false);
+
+/** Durable OCR-only checkpoint; overflow is retained but never a usable source. */
+export const ocrCheckpointSchema = checkedExtractionSchema(true);
 export type Extraction = z.infer<typeof extractionSchema>;
 export type UploadDocument = z.infer<typeof uploadDocumentSchema>;
