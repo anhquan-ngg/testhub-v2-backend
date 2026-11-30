@@ -85,6 +85,41 @@ describe('Document upload and source boundaries', () => {
     ).rejects.toBeInstanceOf(ConflictException);
     expect(repository.complete).not.toHaveBeenCalled();
   });
+  it('previews retained oversized OCR checkpoints without relaxing ordinary extraction reuse', async () => {
+    const artifact = Buffer.from(
+      JSON.stringify({
+        contract_version: 'document-extraction.v1',
+        parser_version: 'pdf/fixture;text/v4',
+        source_type: 'PDF',
+        source_sha256: hash,
+        include_notes: false,
+        status: 'OCR_REQUIRED',
+        unit_count: 2,
+        warnings: ['OCR_REQUIRED', 'TEXT_LIMIT'],
+        spans: [
+          { kind: 'PAGE', position: 1, text: '\u0001'.repeat(900_000) },
+          { kind: 'PAGE', position: 2, text: '\u0002'.repeat(900_000) },
+        ],
+      }),
+    );
+    repository.version.mockResolvedValue({
+      status: 'OCR_REQUIRED',
+      artifact_key: 'retained',
+      artifact_sha256: createHash('sha256').update(artifact).digest('hex'),
+      ocr_request: {},
+    });
+    storage.getBoundedObject.mockResolvedValue(artifact);
+    expect(
+      await service.content('owner', 'doc', 'version', 1, 1),
+    ).toMatchObject({ status: 'OCR_REQUIRED', total: 2 });
+    expect(storage.getBoundedObject).toHaveBeenCalledWith(
+      'retained',
+      16 * 1024 * 1024,
+    );
+    expect(
+      extractionSchema.safeParse(JSON.parse(artifact.toString('utf8'))).success,
+    ).toBe(false);
+  });
   describe('library management', () => {
     let lib: Record<string, jest.Mock>;
     let removeOrThrow: jest.Mock;
@@ -130,20 +165,37 @@ describe('Document upload and source boundaries', () => {
         archived_at: new Date(),
         purged_at: null,
         versions: [
-          { id: 'v1', upload_key: 'u1', source_key: 's1', artifact_key: 'a1' },
+          {
+            id: 'v1',
+            upload_key: 'u1',
+            source_key: 's1',
+            artifact_key: 'a1',
+            superseded_artifact_keys: ['old-a1', 'old-a2'],
+          },
         ],
       });
       removeOrThrow
         .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined)
         .mockRejectedValueOnce(failure);
       await expect(manager.purge('owner', 'doc')).rejects.toBe(failure);
-      expect(removeOrThrow.mock.calls).toEqual([['u1'], ['s1']]);
-      expect(lib.purge).not.toHaveBeenCalled();
-      await manager.purge('owner', 'doc');
-      expect(removeOrThrow.mock.calls.slice(2)).toEqual([
+      expect(removeOrThrow.mock.calls).toEqual([
         ['u1'],
         ['s1'],
         ['a1'],
+        ['old-a1'],
+        ['old-a2'],
+      ]);
+      expect(lib.purge).not.toHaveBeenCalled();
+      await manager.purge('owner', 'doc');
+      expect(removeOrThrow.mock.calls.slice(5)).toEqual([
+        ['u1'],
+        ['s1'],
+        ['a1'],
+        ['old-a1'],
+        ['old-a2'],
       ]);
       expect(lib.purge).toHaveBeenCalledTimes(1);
       expect(lib.purge.mock.invocationCallOrder[0]).toBeGreaterThan(
@@ -237,8 +289,8 @@ describe('Document upload and source boundaries', () => {
     let reuse: DocumentService;
     beforeEach(() => {
       store = {
-        getBoundedObject: jest.fn(async (key: string) =>
-          key === 'donor-artifact' ? artifact : bytes,
+        getBoundedObject: jest.fn((key: string) =>
+          Promise.resolve(key === 'donor-artifact' ? artifact : bytes),
         ),
         putBoundedObject: jest.fn(),
         remove: jest.fn(),

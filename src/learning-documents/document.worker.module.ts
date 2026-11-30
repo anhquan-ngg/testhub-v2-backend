@@ -116,11 +116,12 @@ export class DocumentDispatcher implements OnModuleInit, OnModuleDestroy {
             removeOnFail: 100,
           },
         );
-        await this.repository.dispatched(row.id, 60_000);
+        await this.repository.dispatched(row.id, 60_000, row.next_dispatch_at);
       } catch {
         await this.repository.dispatched(
           row.id,
           Math.min(300_000, 5000 * 2 ** Math.min(row.dispatch_count, 6)),
+          row.next_dispatch_at,
         );
         break;
       }

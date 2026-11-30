@@ -14,9 +14,11 @@ import {
   checkDuplicateSchema,
   createDocumentSchema,
   DOCUMENT_MAX_BYTES,
+  DOCUMENT_OCR_CHECKPOINT_MAX_BYTES,
   DOCUMENT_RESULT_MAX_BYTES,
   documentQuota,
   extractionSchema,
+  ocrCheckpointSchema,
   isCurrentParser,
   ListDocumentsQuery,
   renameDocumentSchema,
@@ -336,14 +338,18 @@ export class DocumentService {
       throw new ConflictException('Extraction is not available');
     const bytes = await this.storage.getBoundedObject(
       version.artifact_key,
-      DOCUMENT_RESULT_MAX_BYTES,
+      version.ocr_request
+        ? DOCUMENT_OCR_CHECKPOINT_MAX_BYTES
+        : DOCUMENT_RESULT_MAX_BYTES,
     );
     if (
       createHash('sha256').update(bytes).digest('hex') !==
       version.artifact_sha256
     )
       throw new ServiceUnavailableException('Extraction storage unavailable');
-    const result = extractionSchema.parse(JSON.parse(bytes.toString('utf8')));
+    const result = (
+      version.ocr_request ? ocrCheckpointSchema : extractionSchema
+    ).parse(JSON.parse(bytes.toString('utf8')));
     await this.version(ownerId, id, versionId);
     return {
       document_id: id,
@@ -409,7 +415,8 @@ export class DocumentService {
 
   /**
    * Irreversibly delete stored bytes. Requires the document to be archived or
-   * revoked and free of active plans/batches. Idempotent once purged.
+   * revoked and free of active plans, batches and OCR. Retained checkpoints are
+   * included; failed object deletion keeps all identities available for retry.
    */
   async purge(ownerId: string, id: string): Promise<void> {
     const target = await this.repository.purgeTarget(ownerId, id);
@@ -422,9 +429,12 @@ export class DocumentService {
     if (await this.repository.activeWork(id))
       throw new ConflictException('Document has active generation work');
     const keys = target.versions.flatMap((version) =>
-      [version.upload_key, version.source_key, version.artifact_key].filter(
-        (key): key is string => !!key,
-      ),
+      [
+        version.upload_key,
+        version.source_key,
+        version.artifact_key,
+        ...(version.superseded_artifact_keys ?? []),
+      ].filter((key): key is string => !!key),
     );
     for (const key of keys) await this.storage.removeOrThrow(key);
     await this.repository.purge(id);

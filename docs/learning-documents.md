@@ -199,7 +199,14 @@ fully reconstructed. Source file replacement never changes an older version.
 ## Parser limits and operational limits
 
 Limits: 20 MiB input, 500 pages/slides, 1,000,000 extracted Unicode characters,
-5,000 PPTX ZIP entries, 100 MiB cumulative actual decompressed ZIP bytes. ZIP
+5,000 PPTX ZIP entries, 100 MiB cumulative actual decompressed ZIP bytes.
+If merging separate successful OCR deliveries crosses the character limit, retain
+the complete paid transcripts in a private overflow checkpoint (at most 2,000,000
+characters and 16 MiB JSON, accounting for escaping). Mark it `OCR_REQUIRED` with
+`TEXT_LIMIT`, `DOCUMENT_TEXT_LIMIT` and an `INCOMPLETE` OCR request; do not continue
+or retry paid OCR for that oversized checkpoint. Preview remains available, but
+the normal extraction contract still rejects oversized input for indexing/plans.
+Ordinary provider results and reusable extraction artifacts retain their 8 MiB cap. ZIP
 entries are read within the remaining budget and repacked before parsing; unsafe
 paths, encrypted entries and unsupported methods are rejected. No archive is
 extracted onto the filesystem. PDFs are processed by pypdf; PPTX by python-pptx.
@@ -229,9 +236,16 @@ source consume no bytes but still count toward the document limit.
 
 Abandoned-upload cleanup and explicit purge delete objects before marking DB
 completion. Storage failures leave metadata retryable, including after partial
-deletion. Other storage callers retain best-effort removal. Broader artifact
-lifecycle/retention policy is still separate; this does not promise automatic
-document purge.
+deletion. Replaced extraction checkpoints are retained in a durable per-version
+superseded-artifact ledger in the same fenced transaction that publishes the new
+checkpoint. Explicit purge removes these recorded artifacts as well as the current
+artifact/source/upload objects; failed deletion retains the ledger for retry.
+Purge waits for active plans/batches and QUEUED or PROCESSING OCR versions.
+The additive `20261130150000_document_superseded_artifacts` migration must be
+applied by an operator before deploying the updated API/worker; it is not applied
+automatically by this change. Other storage callers retain best-effort removal.
+Broader lifecycle/retention policy is separate; this does not promise automatic
+purge or discovery of obsolete keys already orphaned before the ledger existed.
 
 ## Verification commands and boundaries
 

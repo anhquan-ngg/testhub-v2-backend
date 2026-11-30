@@ -9,10 +9,11 @@ import {
 } from './document-client.service';
 import {
   DOCUMENT_MAX_BYTES,
+  DOCUMENT_OCR_CHECKPOINT_MAX_BYTES,
   DOCUMENT_RESULT_MAX_BYTES,
   Extraction,
   extractionQualitySchema,
-  extractionSchema,
+  ocrCheckpointSchema,
 } from './document.contract';
 import {
   OCR_DELIVERY_LIMIT,
@@ -82,6 +83,8 @@ export class DocumentExecution {
           checkpoint.artifact_key,
           checkpoint.artifact_sha256,
         );
+        if (previous.warnings.includes('TEXT_LIMIT'))
+          throw new DocumentProcessingError('DOCUMENT_TEXT_LIMIT');
         if (
           previous.source_sha256 !== version.source_sha256 ||
           previous.source_type !== version.source_type ||
@@ -112,7 +115,7 @@ export class DocumentExecution {
           request,
           attempted,
         });
-        result = extractionSchema.parse(merged.extraction);
+        result = ocrCheckpointSchema.parse(merged.extraction);
         request = merged.request;
         pending = merged.pending;
       }
@@ -121,9 +124,15 @@ export class DocumentExecution {
       if (!(await this.repository.active(versionId, executionId, ownerId)))
         return;
       const artifact = Buffer.from(JSON.stringify(result));
-      if (artifact.byteLength > DOCUMENT_RESULT_MAX_BYTES)
+      if (
+        artifact.byteLength >
+        (request
+          ? DOCUMENT_OCR_CHECKPOINT_MAX_BYTES
+          : DOCUMENT_RESULT_MAX_BYTES)
+      )
         throw new DocumentProcessingError('DOCUMENT_OUTPUT_INVALID');
       const key = `learning-documents/${version.document_id}/${versionId}/extraction/${executionId}.json`;
+      const supersededArtifactKey = version.artifact_key;
       await this.storage.putBoundedObject(key, artifact, 'application/json');
       await this.repository.finish(
         versionId,
@@ -133,6 +142,11 @@ export class DocumentExecution {
           ...(request
             ? { ocr_request: request, next_dispatch_at: new Date() }
             : {}),
+          // Keep superseded checkpoints durable until purge; an in-flight reader
+          // may still hold the old artifact identity after this publication.
+          ...(supersededArtifactKey && supersededArtifactKey !== key
+            ? { superseded_artifact_keys: { push: supersededArtifactKey } }
+            : {}),
           artifact_key: key,
           artifact_sha256: createHash('sha256').update(artifact).digest('hex'),
           parser_version: result.parser_version,
@@ -140,8 +154,11 @@ export class DocumentExecution {
           warnings: result.warnings,
           quality: result.quality ?? Prisma.JsonNull,
           partial_confirmed_at: null,
-          error_code:
-            request?.status === 'INCOMPLETE' ? 'DOCUMENT_OCR_INCOMPLETE' : null,
+          error_code: result.warnings.includes('TEXT_LIMIT')
+            ? 'DOCUMENT_TEXT_LIMIT'
+            : request?.status === 'INCOMPLETE'
+              ? 'DOCUMENT_OCR_INCOMPLETE'
+              : null,
         },
         ownerId,
       );
@@ -166,11 +183,14 @@ export class DocumentExecution {
         versionId,
         executionId,
         {
-          status: retry
-            ? 'QUEUED'
-            : version.ocr_request && version.artifact_key
-              ? checkpointStatus
-              : 'FAILED',
+          status:
+            safe.code === 'DOCUMENT_TEXT_LIMIT'
+              ? 'OCR_REQUIRED'
+              : retry
+                ? 'QUEUED'
+                : version.ocr_request && version.artifact_key
+                  ? checkpointStatus
+                  : 'FAILED',
           ...(failedRequest
             ? {
                 ocr_request: {
@@ -201,12 +221,12 @@ export class DocumentExecution {
   private async checkpoint(key: string, sha256: string): Promise<Extraction> {
     const bytes = await this.storage.getBoundedObject(
       key,
-      DOCUMENT_RESULT_MAX_BYTES,
+      DOCUMENT_OCR_CHECKPOINT_MAX_BYTES,
     );
     if (createHash('sha256').update(bytes).digest('hex') !== sha256)
       throw new DocumentProcessingError('DOCUMENT_CHECKPOINT_CHANGED');
     try {
-      return extractionSchema.parse(JSON.parse(bytes.toString('utf8')));
+      return ocrCheckpointSchema.parse(JSON.parse(bytes.toString('utf8')));
     } catch {
       throw new DocumentProcessingError('DOCUMENT_OUTPUT_INVALID');
     }

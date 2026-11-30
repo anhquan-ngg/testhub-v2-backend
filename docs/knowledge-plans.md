@@ -164,6 +164,8 @@ state and library byte quota are rechecked before admission. Only REVIEW_REQUIRE
 or APPROVED plans may request recovery. Same-origin plan/revision initial requests
 return the same child; explicit retries are additionally keyed by failed child ID.
 Owner/plan locks and a database expression unique index enforce this identity.
+Origin plan and retry-child UUIDs are canonicalized to lowercase for both lookup
+and persisted replay keys; the initial request retains a null retry-child key.
 No plan, batch, original extraction or source object is overwritten. The new
 version pins the same checked hash/options and owns a separate immutable source
 object, artifact and eventual index. Full source bytes count against library quota.
@@ -186,6 +188,11 @@ unresolved selected positions never become EXTRACTED. Explicit retry requires a
 terminal INCOMPLETE child of the same saved revision, retries only its unresolved
 selected positions, preserves previous successful spans, and creates another
 immutable version. A repeated retry click returns that same new version.
+A merged checkpoint above 1,000,000 characters instead preserves its paid text for
+preview with `TEXT_LIMIT` and `DOCUMENT_TEXT_LIMIT`, status `OCR_REQUIRED` and
+request `INCOMPLETE`. It cannot feed indexing/new plans or admit further paid OCR;
+use a smaller source instead. Completed page outcomes remain completed, not
+provider/storage failures.
 
 Polling/reloading only reads GET metadata. Once usable, the lecturer explicitly
 creates a NEW plan from the recovered version using the original question_configs

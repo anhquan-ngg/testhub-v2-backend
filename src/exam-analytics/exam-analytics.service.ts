@@ -75,14 +75,19 @@ export class ExamAnalyticsService {
     const questionIds = new Set<string>(
       examQuestions.map((row) => row.question_id),
     );
+    // COMPLETED precedes background grading; null scores are not zero scores.
+    const gradedSubmissions = submissions.filter(
+      (submission) => submission.total_score !== null,
+    );
     const responses: ItemResponseInput[] = [];
-    for (const submission of submissions) {
+    for (const submission of gradedSubmissions) {
       for (const item of submission.questions) {
+        if (item.score === null) continue;
         questionIds.add(item.question_id);
         responses.push({
           submissionId: submission.id,
           questionId: item.question_id,
-          score: Math.min(Math.max(Number(item.score ?? 0), 0), 1),
+          score: Math.min(Math.max(Number(item.score), 0), 1),
           isCorrect: item.is_correct,
           answered: isAnswered(item.answer),
         });
@@ -108,9 +113,9 @@ export class ExamAnalyticsService {
     }));
 
     const result = computeExamAnalytics({
-      attempts: submissions.map((submission) => ({
+      attempts: gradedSubmissions.map((submission) => ({
         submissionId: submission.id,
-        totalScore: Number(submission.total_score ?? 0),
+        totalScore: Number(submission.total_score),
       })),
       responses,
       questions,

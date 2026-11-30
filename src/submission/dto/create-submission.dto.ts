@@ -7,6 +7,7 @@ import {
   IsNumber,
   IsOptional,
   IsUUID,
+  Max,
   Min,
 } from 'class-validator';
 
@@ -19,11 +20,12 @@ export class CreateSubmissionDto {
   @IsUUID()
   student_id: string;
 
-  @ApiPropertyOptional({ example: 8.5 })
+  @ApiPropertyOptional({ example: 8.5, minimum: 0, maximum: 10 })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
+  @Max(10)
   total_score?: number;
 
   @ApiPropertyOptional({ enum: SubmissionRating })

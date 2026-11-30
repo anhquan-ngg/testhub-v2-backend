@@ -1,5 +1,12 @@
 import { z } from 'zod';
-import { Extraction, OcrPage, ocrPageSchema } from './document.contract';
+import {
+  DOCUMENT_TEXT_MAX_CHARS,
+  Extraction,
+  OcrPage,
+  extractionTextLength,
+  ocrCheckpointSchema,
+  ocrPageSchema,
+} from './document.contract';
 
 export const OCR_DELIVERY_LIMIT = 30;
 export const OCR_MAX_DELIVERIES = 500;
@@ -93,7 +100,7 @@ export function mergeOcrCheckpoint({
   const failed = pages.some(
     (page) => !['COMPLETED', 'NO_TEXT', 'PENDING'].includes(page.status),
   );
-  const pending =
+  let pending =
     !failed &&
     deliveries < OCR_MAX_DELIVERIES &&
     pages.some((page) => page.status === 'PENDING');
@@ -168,14 +175,23 @@ export function mergeOcrCheckpoint({
       ocr_pages: [...allPages.values()].sort((a, b) => a.position - b.position),
     },
   };
+  const textLimit = extractionTextLength(extraction) > DOCUMENT_TEXT_MAX_CHARS;
+  if (textLimit) {
+    // Paid successes stay intact, but the oversized source cannot be confirmed
+    // as PARTIAL or automatically sent back to the provider.
+    extraction.status = 'OCR_REQUIRED';
+    extraction.warnings = ['OCR_REQUIRED', 'TEXT_LIMIT'];
+    pending = false;
+  }
   return {
-    extraction,
+    extraction: ocrCheckpointSchema.parse(extraction),
     pending,
     request: {
       ...request,
       pages,
       deliveries,
-      status: pending ? 'PENDING' : failed ? 'INCOMPLETE' : 'COMPLETED',
+      status:
+        textLimit || failed ? 'INCOMPLETE' : pending ? 'PENDING' : 'COMPLETED',
     },
   };
 }

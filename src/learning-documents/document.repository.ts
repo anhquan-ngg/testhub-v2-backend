@@ -136,6 +136,9 @@ export class DocumentRepository {
     revision: number,
     retryVersionId?: string,
   ) {
+    // PostgreSQL UUID equality ignores case; JSON replay identities must do so too.
+    planId = planId.toLowerCase();
+    retryVersionId = retryVersionId?.toLowerCase();
     return this.prisma.$transaction(
       async (tx) => {
         await tx.$queryRaw`SELECT id FROM users WHERE id = ${ownerId}::uuid FOR UPDATE`;
@@ -246,7 +249,9 @@ export class DocumentRepository {
             !target ||
             !prior.success ||
             prior.data.status !== 'INCOMPLETE' ||
-            prior.data.origin_plan_id !== planId ||
+            (Array.isArray(target.warnings) &&
+              target.warnings.includes('TEXT_LIMIT')) ||
+            prior.data.origin_plan_id.toLowerCase() !== planId ||
             prior.data.origin_revision !== revision
           )
             throw new ConflictException('DOCUMENT_OCR_NOT_RETRYABLE');
@@ -681,6 +686,7 @@ export class DocumentRepository {
             upload_key: true,
             source_key: true,
             artifact_key: true,
+            superseded_artifact_keys: true,
           },
         },
       },
@@ -690,7 +696,7 @@ export class DocumentRepository {
   /** Work that still needs the document; purge must wait for it to finish. */
   async activeWork(id: string) {
     const sourceVersion = { document_id: id };
-    const [plans, batches] = await this.prisma.$transaction([
+    const [plans, batches, ocrVersions] = await this.prisma.$transaction([
       this.prisma.knowledgePlan.count({
         where: {
           sourceVersion,
@@ -703,11 +709,18 @@ export class DocumentRepository {
           status: { in: ['QUEUED', 'GENERATING', 'WAITING_SOURCE'] },
         },
       }),
+      this.prisma.learningDocumentVersion.count({
+        where: {
+          document_id: id,
+          ocr_request: { not: Prisma.DbNull },
+          status: { in: ['QUEUED', 'PROCESSING'] },
+        },
+      }),
     ]);
-    return plans + batches;
+    return plans + batches + ocrVersions;
   }
 
-  /** Irreversibly drop stored bytes after objects were removed; rows stay for audit. */
+  /** Clear object identities only after every current/superseded object was removed; keep audit rows. */
   purge(id: string) {
     return this.prisma.$transaction(async (tx) => {
       await tx.learningDocumentIndex.updateMany({
@@ -724,6 +737,7 @@ export class DocumentRepository {
         data: {
           source_key: null,
           artifact_key: null,
+          superseded_artifact_keys: [],
           status: 'FAILED',
           error_code: 'DOCUMENT_PURGED',
           execution_id: null,
@@ -842,16 +856,20 @@ export class DocumentRepository {
         next_dispatch_at: { lte: new Date() },
         document: this.scope(),
       },
-      select: { id: true, dispatch_count: true },
+      select: { id: true, dispatch_count: true, next_dispatch_at: true },
       take: 25,
       orderBy: { next_dispatch_at: 'asc' },
     });
   }
 
   /** Bound Redis publication retries independently from extraction attempts. */
-  dispatched(id: string, delay: number) {
+  dispatched(id: string, delay: number, dueAt: Date) {
     return this.prisma.learningDocumentVersion.updateMany({
-      where: { id, status: 'QUEUED' },
+      where: {
+        id,
+        status: 'QUEUED',
+        next_dispatch_at: dueAt,
+      },
       data: {
         next_dispatch_at: new Date(Date.now() + delay),
         dispatch_count: { increment: 1 },

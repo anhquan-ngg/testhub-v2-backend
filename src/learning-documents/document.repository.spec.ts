@@ -305,3 +305,96 @@ describe('DocumentRepository atomic owner quotas (offline transactions)', () => 
     expect(db.stored.get('other')).toHaveLength(1);
   });
 });
+
+describe('DocumentRepository OCR cleanup and dispatch fencing', () => {
+  it('counts active OCR alongside unchanged plan and batch states', async () => {
+    const plans = jest.fn().mockResolvedValue(2);
+    const batches = jest.fn().mockResolvedValue(3);
+    const versions = jest.fn().mockResolvedValue(1);
+    const repository = new DocumentRepository({
+      $transaction: (queries: Promise<unknown>[]) => Promise.all(queries),
+      knowledgePlan: { count: plans },
+      questionGenerationBatch: { count: batches },
+      learningDocumentVersion: { count: versions },
+    } as unknown as PrismaService);
+    expect(await repository.activeWork('doc')).toBe(6);
+    expect(plans).toHaveBeenCalledWith({
+      where: {
+        sourceVersion: { document_id: 'doc' },
+        status: { in: ['WAITING_SOURCE', 'PREPARING'] },
+      },
+    });
+    expect(batches).toHaveBeenCalledWith({
+      where: {
+        sourceVersion: { document_id: 'doc' },
+        status: { in: ['QUEUED', 'GENERATING', 'WAITING_SOURCE'] },
+      },
+    });
+    expect(versions).toHaveBeenCalledWith({
+      where: {
+        document_id: 'doc',
+        ocr_request: { not: Prisma.DbNull },
+        status: { in: ['QUEUED', 'PROCESSING'] },
+      },
+    });
+  });
+  it('uses the observed due timestamp to fence late dispatch acknowledgements', async () => {
+    const observed = new Date(1000);
+    let current = observed;
+    const updateMany = jest.fn(
+      (args: Prisma.LearningDocumentVersionUpdateManyArgs) => {
+        const accepted = args.where?.next_dispatch_at === current;
+        if (accepted) current = new Date(2000);
+        return Promise.resolve({ count: Number(accepted) });
+      },
+    );
+    const repository = new DocumentRepository({
+      learningDocumentVersion: { updateMany },
+    } as unknown as PrismaService);
+    expect(await repository.dispatched('version', 60000, observed)).toEqual({
+      count: 1,
+    });
+    expect(await repository.dispatched('version', 60000, observed)).toEqual({
+      count: 0,
+    });
+    expect(updateMany.mock.calls[0][0].where).toEqual({
+      id: 'version',
+      status: 'QUEUED',
+      next_dispatch_at: observed,
+    });
+  });
+  it('includes superseded identities for purge and clears the ledger only at finalization', async () => {
+    const findFirst = jest.fn().mockResolvedValue(null);
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const tx = {
+      learningDocumentIndex: { updateMany },
+      learningDocumentVersion: { updateMany },
+      learningDocument: { updateMany },
+    };
+    const repository = new DocumentRepository({
+      learningDocument: { findFirst },
+      $transaction: (run: (client: unknown) => Promise<unknown>) => run(tx),
+    } as unknown as PrismaService);
+    await repository.purgeTarget('owner', 'doc');
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          versions: {
+            select: expect.objectContaining({
+              superseded_artifact_keys: true,
+            }) as unknown,
+          },
+        }) as unknown,
+      }),
+    );
+    await repository.purge('doc');
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          artifact_key: null,
+          superseded_artifact_keys: [],
+        }) as unknown,
+      }),
+    );
+  });
+});

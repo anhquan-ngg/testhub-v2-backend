@@ -68,6 +68,33 @@ describe('Document extraction execution fencing and recovery', () => {
       'owner',
     );
   });
+  it.each([0, 1])(
+    'retains prior bytes and records their identity only in the fenced publication (count=%s)',
+    async (count) => {
+      const version: unknown = await repository.claim();
+      repository.claim.mockResolvedValue({
+        ...(version as Record<string, unknown>),
+        artifact_key: 'old-checkpoint',
+      });
+      repository.finish.mockResolvedValue({ count });
+      const remove = jest
+        .fn()
+        .mockRejectedValue(new Error('deletion unavailable'));
+      Object.assign(storage, { remove });
+      await execution.process('version');
+      expect(repository.finish).toHaveBeenCalledTimes(1);
+      expect(repository.finish).toHaveBeenCalledWith(
+        'version',
+        expect.any(String),
+        expect.objectContaining({
+          superseded_artifact_keys: { push: 'old-checkpoint' },
+          status: 'EXTRACTED',
+        }),
+        'owner',
+      );
+      expect(remove).not.toHaveBeenCalled();
+    },
+  );
   it('discards results after revocation or lease loss', async () => {
     repository.active
       .mockResolvedValueOnce({ id: 'version' })
