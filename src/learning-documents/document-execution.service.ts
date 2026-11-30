@@ -134,7 +134,7 @@ export class DocumentExecution {
       const key = `learning-documents/${version.document_id}/${versionId}/extraction/${executionId}.json`;
       const supersededArtifactKey = version.artifact_key;
       await this.storage.putBoundedObject(key, artifact, 'application/json');
-      await this.repository.finish(
+      const published = await this.repository.finish(
         versionId,
         executionId,
         {
@@ -162,6 +162,7 @@ export class DocumentExecution {
         },
         ownerId,
       );
+      if (!published.count) await this.storage.remove(key);
     } catch (error) {
       // A timeout or crash may follow a charged call: only a new explicit request can retry OCR.
       const safe =

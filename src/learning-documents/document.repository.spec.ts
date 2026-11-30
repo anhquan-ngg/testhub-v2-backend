@@ -307,37 +307,6 @@ describe('DocumentRepository atomic owner quotas (offline transactions)', () => 
 });
 
 describe('DocumentRepository OCR cleanup and dispatch fencing', () => {
-  it('counts active OCR alongside unchanged plan and batch states', async () => {
-    const plans = jest.fn().mockResolvedValue(2);
-    const batches = jest.fn().mockResolvedValue(3);
-    const versions = jest.fn().mockResolvedValue(1);
-    const repository = new DocumentRepository({
-      $transaction: (queries: Promise<unknown>[]) => Promise.all(queries),
-      knowledgePlan: { count: plans },
-      questionGenerationBatch: { count: batches },
-      learningDocumentVersion: { count: versions },
-    } as unknown as PrismaService);
-    expect(await repository.activeWork('doc')).toBe(6);
-    expect(plans).toHaveBeenCalledWith({
-      where: {
-        sourceVersion: { document_id: 'doc' },
-        status: { in: ['WAITING_SOURCE', 'PREPARING'] },
-      },
-    });
-    expect(batches).toHaveBeenCalledWith({
-      where: {
-        sourceVersion: { document_id: 'doc' },
-        status: { in: ['QUEUED', 'GENERATING', 'WAITING_SOURCE'] },
-      },
-    });
-    expect(versions).toHaveBeenCalledWith({
-      where: {
-        document_id: 'doc',
-        ocr_request: { not: Prisma.DbNull },
-        status: { in: ['QUEUED', 'PROCESSING'] },
-      },
-    });
-  });
   it('uses the observed due timestamp to fence late dispatch acknowledgements', async () => {
     const observed = new Date(1000);
     let current = observed;
@@ -363,38 +332,151 @@ describe('DocumentRepository OCR cleanup and dispatch fencing', () => {
       next_dispatch_at: observed,
     });
   });
-  it('includes superseded identities for purge and clears the ledger only at finalization', async () => {
-    const findFirst = jest.fn().mockResolvedValue(null);
-    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+});
+
+describe('DocumentRepository locked purge', () => {
+  function purgeFixture() {
+    const version = {
+      id: 'version',
+      upload_key: 'upload',
+      source_key: 'source',
+      artifact_key: 'checkpoint',
+      superseded_artifact_keys: ['older-checkpoint'],
+    };
+    const target = {
+      is_deleted: false,
+      archived_at: new Date(),
+      purged_at: null as Date | null,
+    };
+    let lockVersions = () => Promise.resolve();
     const tx = {
-      learningDocumentIndex: { updateMany },
-      learningDocumentVersion: { updateMany },
-      learningDocument: { updateMany },
+      $queryRaw: jest.fn((sql: TemplateStringsArray) => {
+        const statement = sql.join('?');
+        if (
+          statement.includes('FROM learning_documents') &&
+          statement.includes('FOR UPDATE')
+        )
+          return Promise.resolve([{ id: 'doc' }]);
+        if (
+          statement.includes('FROM learning_document_versions') &&
+          statement.includes('FOR UPDATE')
+        )
+          return lockVersions();
+        throw new Error('Expected document and version row locks');
+      }),
+      learningDocument: {
+        findFirst: jest.fn(() =>
+          Promise.resolve({ ...target, versions: [structuredClone(version)] }),
+        ),
+        updateMany: jest.fn(() => {
+          target.purged_at = new Date();
+          return Promise.resolve({ count: 1 });
+        }),
+      },
+      learningDocumentVersion: {
+        count: jest.fn().mockResolvedValue(0),
+        updateMany: jest.fn(({ data }: { data: Partial<typeof version> }) => {
+          Object.assign(version, data);
+          return Promise.resolve({ count: 1 });
+        }),
+      },
+      learningDocumentIndex: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      knowledgePlan: { count: jest.fn().mockResolvedValue(0) },
+      questionGenerationBatch: { count: jest.fn().mockResolvedValue(0) },
     };
     const repository = new DocumentRepository({
-      learningDocument: { findFirst },
-      $transaction: (run: (client: unknown) => Promise<unknown>) => run(tx),
+      $transaction: (run: (client: typeof tx) => Promise<unknown>) => run(tx),
     } as unknown as PrismaService);
-    await repository.purgeTarget('owner', 'doc');
-    expect(findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        select: expect.objectContaining({
-          versions: {
-            select: expect.objectContaining({
-              superseded_artifact_keys: true,
-            }) as unknown,
-          },
-        }) as unknown,
-      }),
+    const objects = new Set([
+      'upload',
+      'source',
+      'checkpoint',
+      'older-checkpoint',
+    ]);
+    const remove = jest.fn((keys: ReadonlySet<string>) => {
+      for (const key of keys) objects.delete(key);
+      return Promise.resolve();
+    });
+    return {
+      target,
+      version,
+      tx,
+      repository,
+      objects,
+      remove,
+      beforeVersionLock: (wait: typeof lockVersions) => {
+        lockVersions = wait;
+      },
+    };
+  }
+
+  it('waits for a terminal OCR publication before reading current and superseded keys', async () => {
+    const { version, tx, repository, objects, remove, beforeVersionLock } =
+      purgeFixture();
+    const blocked = deferred();
+    const publisherDone = deferred();
+    beforeVersionLock(() => {
+      blocked.resolve();
+      return publisherDone.promise;
+    });
+    const purge = repository.purge('owner', 'doc', remove);
+    await blocked.promise;
+    expect(tx.learningDocument.findFirst).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    version.superseded_artifact_keys.push(version.artifact_key);
+    version.artifact_key = 'terminal-ocr';
+    objects.add(version.artifact_key);
+    publisherDone.resolve();
+    await purge;
+    expect(objects.size).toBe(0);
+    expect(version).toMatchObject({
+      artifact_key: null,
+      superseded_artifact_keys: [],
+    });
+  });
+
+  it('rejects queued/processing OCR before any deletion or DB finalization', async () => {
+    const { tx, repository, remove } = purgeFixture();
+    tx.learningDocumentVersion.count.mockResolvedValue(1);
+    await expect(
+      repository.purge('owner', 'doc', remove),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(tx.learningDocumentVersion.count).toHaveBeenCalledWith({
+      where: {
+        document_id: 'doc',
+        ocr_request: { not: Prisma.DbNull },
+        status: { in: ['QUEUED', 'PROCESSING'] },
+      },
+    });
+    expect(remove).not.toHaveBeenCalled();
+    expect(tx.learningDocument.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('retains current and superseded identities after partial deletion and retries idempotently', async () => {
+    const { target, version, tx, repository, objects, remove } = purgeFixture();
+    const original = structuredClone(version);
+    const failure = new Error('storage unavailable');
+    remove.mockImplementationOnce((keys) => {
+      for (const key of keys) {
+        if (key === 'older-checkpoint') return Promise.reject(failure);
+        objects.delete(key);
+      }
+      return Promise.resolve();
+    });
+    await expect(repository.purge('owner', 'doc', remove)).rejects.toBe(
+      failure,
     );
-    await repository.purge('doc');
-    expect(updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          artifact_key: null,
-          superseded_artifact_keys: [],
-        }) as unknown,
-      }),
-    );
+    expect(objects).toEqual(new Set(['older-checkpoint']));
+    expect(version).toEqual(original);
+    expect(target.purged_at).toBeNull();
+    expect(tx.learningDocumentIndex.updateMany).not.toHaveBeenCalled();
+    await repository.purge('owner', 'doc', remove);
+    await repository.purge('owner', 'doc', remove);
+    expect(objects.size).toBe(0);
+    expect(target.purged_at).not.toBeNull();
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(remove.mock.calls[0][0]).toEqual(remove.mock.calls[1][0]);
   });
 });

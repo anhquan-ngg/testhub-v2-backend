@@ -104,6 +104,15 @@ describe('Durable knowledge plan checkpoints, safe reads and equivalent replay',
   });
   afterEach(() => jest.useRealTimers());
 
+  it('does not restart a failed plan when purge wins the document lock', async () => {
+    db.knowledgePlan.findFirst.mockResolvedValueOnce({
+      sourceVersion: { document_id: 'document' },
+    });
+    db.learningDocument.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(repository.retry(owner, id)).resolves.toEqual({ count: 0 });
+    expect(db.knowledgePlan.updateMany).not.toHaveBeenCalled();
+  });
+
   it('persists high-water marks across worker instances and ignores polling, retries and regressed counters', async () => {
     await expect(
       repository.checkpoint(owner, id, token, state()),
@@ -206,6 +215,9 @@ describe('Durable knowledge plan checkpoints, safe reads and equivalent replay',
   it('starts a new explicit retry window without changing the creation timestamp or source pin', async () => {
     const created = plan.created_at;
     plan.status = 'FAILED';
+    db.knowledgePlan.findFirst.mockResolvedValueOnce({
+      sourceVersion: { document_id: 'document' },
+    });
     jest.advanceTimersByTime(120 * 60_000);
     await repository.retry(owner, id);
     expect(plan.preparation_started_at.getTime()).toBe(Date.now());

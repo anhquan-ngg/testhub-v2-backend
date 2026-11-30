@@ -417,18 +417,34 @@ export class KnowledgePlanRepository {
 
   /** Explicit failed retry renews both preparation clocks, never the original creation time. */
   retry(owner: string, id: string) {
-    return this.prisma.knowledgePlan.updateMany({
-      where: { id, status: 'FAILED', ...this.scope(owner) },
-      data: {
-        status: 'WAITING_SOURCE',
-        error_code: null,
-        execution_id: null,
-        lease_expires_at: null,
-        next_prepare_at: new Date(),
-        preparation_started_at: new Date(),
-        source_progress_at: new Date(),
-        source_checkpoint: Prisma.DbNull,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const where = { id, status: 'FAILED' as const, ...this.scope(owner) };
+      const plan = await tx.knowledgePlan.findFirst({
+        where,
+        select: { sourceVersion: { select: { document_id: true } } },
+      });
+      if (!plan) return { count: 0 };
+      const locked = await tx.learningDocument.updateMany({
+        where: {
+          id: plan.sourceVersion.document_id,
+          ...this.documents.scope(owner),
+        },
+        data: { is_deleted: false },
+      });
+      if (!locked.count) return { count: 0 };
+      return tx.knowledgePlan.updateMany({
+        where,
+        data: {
+          status: 'WAITING_SOURCE',
+          error_code: null,
+          execution_id: null,
+          lease_expires_at: null,
+          next_prepare_at: new Date(),
+          preparation_started_at: new Date(),
+          source_progress_at: new Date(),
+          source_checkpoint: Prisma.DbNull,
+        },
+      });
     });
   }
 

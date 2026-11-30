@@ -229,12 +229,16 @@ export class S3Service implements OnModuleInit {
   }
 
   /** Delete an object, propagating failures so callers can defer DB completion. */
-  async removeOrThrow(objectName: string): Promise<void> {
+  async removeOrThrow(
+    objectName: string,
+    abortSignal?: AbortSignal,
+  ): Promise<void> {
     const command = new DeleteObjectCommand({
       Bucket: this.bucketName,
       Key: objectName,
     });
-    await this.s3Client.send(command);
+    if (abortSignal) await this.s3Client.send(command, { abortSignal });
+    else await this.s3Client.send(command);
   }
 
   /** Best-effort deletion for callers that tolerate leftover objects. */

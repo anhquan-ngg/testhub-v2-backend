@@ -11,7 +11,11 @@ describe('Document extraction execution fencing and recovery', () => {
   const bytes = Buffer.from('%PDF-fixture');
   const hash = createHash('sha256').update(bytes).digest('hex');
   let repository: { claim: jest.Mock; active: jest.Mock; finish: jest.Mock };
-  let storage: { getBoundedObject: jest.Mock; putBoundedObject: jest.Mock };
+  let storage: {
+    getBoundedObject: jest.Mock;
+    putBoundedObject: jest.Mock<Promise<void>, [string, Buffer, string]>;
+    remove: jest.Mock;
+  };
   let client: { extract: jest.Mock };
   let execution: DocumentExecution;
   beforeEach(() => {
@@ -26,11 +30,12 @@ describe('Document extraction execution fencing and recovery', () => {
         extraction_count: 1,
       }),
       active: jest.fn().mockResolvedValue({ id: 'version' }),
-      finish: jest.fn(),
+      finish: jest.fn().mockResolvedValue({ count: 1 }),
     };
     storage = {
       getBoundedObject: jest.fn().mockResolvedValue(bytes),
-      putBoundedObject: jest.fn(),
+      putBoundedObject: jest.fn<Promise<void>, [string, Buffer, string]>(),
+      remove: jest.fn(),
     };
     client = {
       extract: jest.fn().mockResolvedValue({
@@ -77,10 +82,6 @@ describe('Document extraction execution fencing and recovery', () => {
         artifact_key: 'old-checkpoint',
       });
       repository.finish.mockResolvedValue({ count });
-      const remove = jest
-        .fn()
-        .mockRejectedValue(new Error('deletion unavailable'));
-      Object.assign(storage, { remove });
       await execution.process('version');
       expect(repository.finish).toHaveBeenCalledTimes(1);
       expect(repository.finish).toHaveBeenCalledWith(
@@ -92,7 +93,14 @@ describe('Document extraction execution fencing and recovery', () => {
         }),
         'owner',
       );
-      expect(remove).not.toHaveBeenCalled();
+      if (count === 0) {
+        expect(storage.remove).toHaveBeenCalledTimes(1);
+        expect(storage.remove).toHaveBeenCalledWith(
+          storage.putBoundedObject.mock.calls[0][0],
+        );
+      } else {
+        expect(storage.remove).not.toHaveBeenCalled();
+      }
     },
   );
   it('discards results after revocation or lease loss', async () => {

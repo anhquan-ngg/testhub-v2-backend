@@ -25,8 +25,6 @@ describe('Learning document HTTP validation, role and safe failures', () => {
     create: jest.fn(),
     quota: jest.fn(),
     list: jest.fn(),
-    purgeTarget: jest.fn(),
-    activeWork: jest.fn(),
     purge: jest.fn(),
   };
   const storage = {
@@ -128,28 +126,20 @@ describe('Learning document HTTP validation, role and safe failures', () => {
   });
   it('refuses to purge documents that are still active or in use', async () => {
     const id = '33333333-3333-4333-8333-333333333333';
-    repository.purgeTarget.mockResolvedValueOnce({
-      id,
-      is_deleted: false,
-      archived_at: null,
-      purged_at: null,
-      versions: [],
-    });
+    repository.purge
+      .mockRejectedValueOnce(new ConflictException('Archive or revoke first'))
+      .mockRejectedValueOnce(new ConflictException('Document has active work'));
     await request(app.getHttpServer() as Server)
       .post(`/learning-documents/${id}/purge`)
       .expect(409);
-    repository.purgeTarget.mockResolvedValueOnce({
-      id,
-      is_deleted: false,
-      archived_at: new Date(),
-      purged_at: null,
-      versions: [],
-    });
-    repository.activeWork.mockResolvedValueOnce(1);
     await request(app.getHttpServer() as Server)
       .post(`/learning-documents/${id}/purge`)
       .expect(409);
-    expect(repository.purge).not.toHaveBeenCalled();
+    expect(repository.purge).toHaveBeenCalledWith(
+      'owner',
+      id,
+      expect.any(Function),
+    );
   });
   afterAll(async () => {
     await app?.close();

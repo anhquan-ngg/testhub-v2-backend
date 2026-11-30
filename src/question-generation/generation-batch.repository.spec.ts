@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { GenerationBatchRepository } from './generation-batch.repository';
@@ -11,6 +12,56 @@ const envelope = {
   code: 'AI_INSUFFICIENT_EVIDENCE',
   error_details: details,
 };
+
+describe('Document-backed batch admission', () => {
+  it('does not enqueue when archive or purge wins after the source lookup', async () => {
+    const tx = {
+      chapter: { findFirst: jest.fn().mockResolvedValue({ id: 'chapter' }) },
+      user: { findFirst: jest.fn().mockResolvedValue({ id: 'owner' }) },
+      learningDocumentVersion: {
+        findFirst: jest.fn().mockResolvedValue({ document_id: 'document' }),
+      },
+      learningDocument: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      questionGenerationBatch: { create: jest.fn() },
+    };
+    const repository = new GenerationBatchRepository({
+      $transaction: (run: (client: typeof tx) => Promise<unknown>) => run(tx),
+    } as unknown as PrismaService);
+    await expect(
+      repository.create({
+        ownerId: 'owner',
+        key: 'key',
+        hash: 'hash',
+        command: {
+          topic_id: 'topic',
+          chapter_id: 'chapter',
+          source: { mode: 'document', version_id: 'version', query: '' },
+          language: 'vi',
+          external_processing_consent: true,
+          question_configs: [
+            {
+              question_type: 'SINGLE_CHOICE',
+              question_format: 'KNOWLEDGE',
+              count: 1,
+            },
+          ],
+        },
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(tx.learningDocument.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'document',
+        created_by: 'owner',
+        is_deleted: false,
+        archived_at: null,
+      },
+      data: { last_used_at: expect.any(Date) as unknown },
+    });
+    expect(tx.questionGenerationBatch.create).not.toHaveBeenCalled();
+  });
+});
 
 describe('Durable evidence failure persistence and owned reload', () => {
   let batch: {

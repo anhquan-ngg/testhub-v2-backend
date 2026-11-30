@@ -178,10 +178,19 @@ export class GenerationBatchRepository {
             throw new ConflictException(
               'Document source is no longer available',
             );
-          await tx.learningDocument.update({
-            where: { id: version.document_id },
+          const locked = await tx.learningDocument.updateMany({
+            where: {
+              id: version.document_id,
+              created_by: ownerId,
+              is_deleted: false,
+              archived_at: null,
+            },
             data: { last_used_at: new Date() },
           });
+          if (!locked.count)
+            throw new ConflictException(
+              'Document source is no longer available',
+            );
         }
         return tx.questionGenerationBatch.create({
           data: {
