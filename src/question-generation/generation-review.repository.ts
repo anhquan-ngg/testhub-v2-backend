@@ -13,6 +13,7 @@ import {
 } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { qualityWarningsFor } from './draft-quality';
 import { GenerationBatchRepository } from './generation-batch.repository';
 import {
   generatedQuestionSchema,
@@ -139,7 +140,10 @@ export class GenerationReviewRepository {
           reviewed_by: null,
           reviewed_at: null,
           errors: [],
-          warnings: before.provenance ? ['AI_SOURCE_RECHECK_AFTER_EDIT'] : [],
+          warnings: [
+            ...(before.provenance ? ['AI_SOURCE_RECHECK_AFTER_EDIT'] : []),
+            ...qualityWarningsFor(input.data),
+          ],
           fingerprint: createHash('sha256')
             .update(JSON.stringify(input.data))
             .digest('hex'),

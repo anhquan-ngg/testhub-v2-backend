@@ -18,6 +18,7 @@ import {
   UserStatus,
 } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
+import { qualityWarningsFor } from './draft-quality';
 import { PrismaService } from '../prisma/prisma.service';
 import { totalQuestionCount } from './question-generation.contract';
 import type {
@@ -502,7 +503,7 @@ export class GenerationBatchRepository {
           data: question,
           ...(provenance ? { provenance: provenance[index] } : {}),
           errors: [],
-          warnings: [],
+          warnings: qualityWarningsFor(question),
           fingerprint: createHash('sha256')
             .update(JSON.stringify(question))
             .digest('hex'),
