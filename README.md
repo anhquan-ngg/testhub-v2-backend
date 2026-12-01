@@ -16,7 +16,7 @@ This is a standalone **npm** repository, not an `apps/exam-core` monorepo packag
 - **Learning documents:** consented PDF/PPTX uploads up to 20 MiB, immutable source versions, extraction previews, partial-extraction confirmation, library history, archive/unarchive and purge/quota workflows. Speaker notes are opt-in. Extraction, indexing and OCR-required states are distinct.
 - **AI-assisted authoring:** text/document generation, source-scoped RAG, editable full-source knowledge plans and topic-by-cognitive-level matrices, durable batches, citation review and explicit approved commit. AI supports choice questions, not essays; at most 20 configuration rows and 20 questions total. Editing invalidates approval; only approved commit writes bank questions and any required chapter branches.
 
-AI prompts currently request **Vietnamese questions**, independently of the frontend's English/Vietnamese interface. Citations and similarity scores do not prove correctness, answer entailment, cognitive level or full-document coverage. Source content and queries may be sent to external providers; obtain consent and review the deployed processing arrangements.
+AI prompts request Vietnamese questions by default, independently of the frontend language. Text, document and knowledge-plan batches can request English through `generation_options.output_language`. Citations and similarity scores do not prove correctness, answer entailment, cognitive level or full-document coverage. Source content and queries may be sent to external providers; obtain consent and review the deployed processing arrangements.
 
 ## Technology Stack
 

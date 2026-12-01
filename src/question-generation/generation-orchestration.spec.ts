@@ -249,6 +249,10 @@ describe('Generation orchestration failure boundaries', () => {
         ...fixture.command,
         created_by: 'actor',
         source_text: fixture.command.source.text,
+        generation_options: {
+          output_language: 'en',
+          reading_level: 'ACADEMIC',
+        },
         requested_count: 1,
         consented_at: new Date(),
       }),
@@ -272,6 +276,15 @@ describe('Generation orchestration failure boundaries', () => {
     );
     expect(repository.saveResult).toHaveBeenCalledTimes(3);
     expect(generation.generateDrafts).toHaveBeenCalledTimes(1);
+    expect(generation.generateDrafts).toHaveBeenCalledWith(
+      { id: 'actor', role: 'LECTURER' },
+      expect.objectContaining({
+        generation_options: {
+          output_language: 'en',
+          reading_level: 'ACADEMIC',
+        },
+      }),
+    );
     expect(repository.fail).not.toHaveBeenCalled();
     expect(repository.finish).not.toHaveBeenCalled();
     expect(JSON.stringify(warn.mock.calls)).not.toContain('private');

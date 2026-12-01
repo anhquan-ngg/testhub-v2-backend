@@ -209,6 +209,66 @@ describe('Document generation authorization and preparation', () => {
     });
   });
 
+  it.each([false, true])(
+    'forwards style options to RAG (planned=%s)',
+    async (planned) => {
+      const nodeId = randomUUID();
+      const units = [{ kind: 'PAGE', position: 1 }];
+      const planItem = {
+        ...input.question_configs[0],
+        id: 'item',
+        knowledge_title: 'Stack',
+        objective: 'Explain LIFO',
+        source_units: units,
+      };
+      const options = {
+        output_language: 'en',
+        reading_level: 'BASIC',
+      } as const;
+      if (planned)
+        client.generate.mockRejectedValueOnce(
+          new Error('Captured RAG request'),
+        );
+      const result = service.generate(
+        {
+          ...input,
+          generation_options: options,
+          ...(planned
+            ? {
+                chapter_id: null,
+                plan_snapshot: {
+                  plan_id: randomUUID(),
+                  revision: 1,
+                  nodes: [
+                    {
+                      id: nodeId,
+                      parent_id: null,
+                      name: 'Stack',
+                      source_units: units,
+                    },
+                  ],
+                  items: [{ ...planItem, node_id: nodeId }],
+                },
+              }
+            : {}),
+        },
+        'Stack',
+      );
+      if (planned) await expect(result).rejects.toThrow('Captured RAG request');
+      else await expect(result).resolves.toBeDefined();
+      expect(client.generate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          generation_options: options,
+          ...(planned ? { plan_items: [planItem] } : {}),
+        }),
+      );
+      if (!planned) {
+        const [body] = client.generate.mock.calls[0] as [unknown];
+        expect(body).not.toHaveProperty('plan_items');
+      }
+    },
+  );
+
   it('retains evidence separately from editable bank-shaped JSON', async () => {
     const result = await service.generate(input, 'Data structures');
     expect(result.questions[0]).toEqual(fixture.internal_response.questions[0]);

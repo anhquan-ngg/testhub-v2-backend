@@ -59,6 +59,37 @@ const publicBatchSelect = {
 export class GenerationBatchRepository {
   constructor(private readonly prisma: PrismaService) {}
 
+  /**
+   * A share row already proves the owner created the link, but the batch must
+   * still have an active lecturer, subject and non-deleted source targets.
+   */
+  ownerScope_forShare(): Prisma.QuestionGenerationBatchWhereInput {
+    return {
+      creator: { role: UserRole.LECTURER, status: UserStatus.ACTIVE },
+      topic: { is_deleted: false },
+      AND: [
+        { OR: [{ chapter_id: null }, { chapter: { is_deleted: false } }] },
+        {
+          OR: [
+            { source_mode: 'text' },
+            {
+              source_mode: 'document',
+              sourceVersion: {
+                document: {
+                  is_deleted: false,
+                  OR: [
+                    { chapter_id: null },
+                    { chapter: { is_deleted: false } },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
   /** Scope reads to current ownership, active targets and the original creator. */
   ownerScope(ownerId: string): Prisma.QuestionGenerationBatchWhereInput {
     return {
@@ -230,6 +261,9 @@ export class GenerationBatchRepository {
             question_configs: command.question_configs,
             requested_count: totalQuestionCount(command.question_configs),
             language: command.language,
+            ...(command.generation_options
+              ? { generation_options: command.generation_options }
+              : {}),
             consented_at: new Date(),
             outbox: { create: {} },
           },

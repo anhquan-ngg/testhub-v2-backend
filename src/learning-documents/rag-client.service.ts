@@ -1,4 +1,5 @@
 import { groundedResponseSchema } from '../question-generation/grounded-generation.contract';
+import { reviseResponseSchema } from '../question-generation/question-generation.contract';
 import {
   outlineSchema,
   evidenceCheckSchema,
@@ -9,7 +10,10 @@ import {
   totalQuestionCount,
 } from '../question-generation/question-generation.contract';
 import { parseGenerationEvidenceDetails } from '../question-generation/generation-evidence.contract';
-import type { QuestionConfig } from '../question-generation/question-generation.contract';
+import type {
+  GenerationOptions,
+  QuestionConfig,
+} from '../question-generation/question-generation.contract';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { readAiServiceOptions } from '../question-generation/ai-service.config';
@@ -262,6 +266,22 @@ export class RagClient {
       throw new DocumentProcessingError('RAG_OUTPUT_INVALID');
     return v.data;
   }
+  /** Rewrite one existing draft from its own evidence quotes; never retried here. */
+  async revise(body: {
+    question_text: string;
+    options: { text: string; isCorrect: boolean }[];
+    question_type: string;
+    action: 'EASIER' | 'HARDER' | 'NEW_DISTRACTORS' | 'STANDALONE';
+    evidence: string[];
+    generation_options?: GenerationOptions;
+  }) {
+    const parsed = reviseResponseSchema.safeParse(
+      await this.request('revise', body, 60_000),
+    );
+    if (!parsed.success)
+      throw new DocumentProcessingError('RAG_OUTPUT_INVALID');
+    return parsed.data;
+  }
   /** Retrieve and generate cited drafts with one bounded HTTP invocation. */
   async generate(body: {
     owner_id: string;
@@ -270,6 +290,7 @@ export class RagClient {
     query: string;
     top_k: number;
     question_configs: QuestionConfig[];
+    generation_options?: GenerationOptions;
     plan_items?: Omit<FrozenPlan['items'][number], 'node_id'>[];
   }) {
     const parsed = groundedResponseSchema.safeParse(

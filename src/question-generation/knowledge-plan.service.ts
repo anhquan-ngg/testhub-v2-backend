@@ -34,6 +34,7 @@ import {
   planNodeSchema,
 } from './knowledge-plan.contract';
 import {
+  generationOptionsSchema,
   questionConfigsSchema,
   totalQuestionCount,
 } from './question-generation.contract';
@@ -57,6 +58,12 @@ const rebuildSchema = z
   .strict();
 const revisionSchema = z
   .object({ revision: z.number().int().positive() })
+  .strict();
+const generateSchema = z
+  .object({
+    revision: z.number().int().positive(),
+    generation_options: generationOptionsSchema.optional(),
+  })
   .strict();
 
 /** Source-wide planning and teacher confirmation. Bank changes occur exclusively at question commit. */
@@ -370,7 +377,7 @@ export class KnowledgePlanService {
 
   /** Build a source-pinned generation command exclusively from the approved stored revision. */
   async generation(owner: string, id: string, input: unknown) {
-    const parsed = revisionSchema.safeParse(input);
+    const parsed = generateSchema.safeParse(input);
     if (!parsed.success) throw new BadRequestException('Invalid revision');
     const plan = await this.repository.owned(owner, id);
     if (plan.status !== 'APPROVED' || plan.revision !== parsed.data.revision)
@@ -397,6 +404,9 @@ export class KnowledgePlanService {
           }),
         ),
         language: 'vi' as const,
+        ...(parsed.data.generation_options
+          ? { generation_options: parsed.data.generation_options }
+          : {}),
         external_processing_consent: true as const,
       },
     };

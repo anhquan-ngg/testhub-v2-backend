@@ -101,6 +101,38 @@ export function matchesQuestionConfigs(
   );
 }
 
+export const REVISE_ACTIONS = [
+  'EASIER',
+  'HARDER',
+  'NEW_DISTRACTORS',
+  'STANDALONE',
+] as const;
+export type ReviseAction = (typeof REVISE_ACTIONS)[number];
+
+/** AI rewrite of one draft: only the stem and options; type, level and sources stay. */
+export const reviseResponseSchema = z
+  .object({
+    question_text: boundedText(1, 2_000),
+    options: z.array(optionSchema).length(4),
+  })
+  .strict();
+
+export const READING_LEVELS = ['GENERAL', 'BASIC', 'ACADEMIC'] as const;
+export const OUTPUT_LANGUAGES = ['vi', 'en'] as const;
+
+/** Style-only preferences; they never change evidence, answer or citation rules. */
+export const generationOptionsSchema = z
+  .object({
+    teacher_note: z.preprocess(
+      (value) => (typeof value === 'string' ? value.trim() || null : value),
+      boundedText(1, 500).nullable().optional(),
+    ),
+    output_language: z.enum(OUTPUT_LANGUAGES).default('vi'),
+    reading_level: z.enum(READING_LEVELS).default('GENERAL'),
+  })
+  .strict();
+export type GenerationOptions = z.infer<typeof generationOptionsSchema>;
+
 export const aiGenerateRequestSchema = z
   .object({
     text: boundedText(20, 20_000),
@@ -109,6 +141,7 @@ export const aiGenerateRequestSchema = z
       boundedText(1, 200).nullable().optional(),
     ),
     question_configs: questionConfigsSchema,
+    generation_options: generationOptionsSchema.optional(),
   })
   .strict();
 
@@ -146,6 +179,7 @@ const commandBaseSchema = z
     count: z.number().int().min(1).max(MAX_GENERATION_QUESTIONS).optional(),
     question_configs: questionConfigsSchema.optional(),
     language: z.literal('vi'),
+    generation_options: generationOptionsSchema.optional(),
     external_processing_consent: z.literal(true),
   })
   .strict();

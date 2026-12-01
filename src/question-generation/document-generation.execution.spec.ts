@@ -97,9 +97,16 @@ describe('Durable document generation phases', () => {
   });
   it('stores provenance with provider output and never falls back to pasted text', async () => {
     batch.status = 'QUEUED';
+    batch.generation_options = { output_language: 'en' };
     await execution.process('batch');
     expect(generation.generateDrafts).not.toHaveBeenCalled();
     expect(docs.generate).toHaveBeenCalledTimes(1);
+    expect(docs.generate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        generation_options: { output_language: 'en', reading_level: 'GENERAL' },
+      }),
+      'Data',
+    );
     expect(repo.saveResult).toHaveBeenCalledWith(
       'batch',
       'execution',

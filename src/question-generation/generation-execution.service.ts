@@ -16,6 +16,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { GenerationBatchRepository } from './generation-batch.repository';
 import { QuestionGenerationService } from './question-generation.service';
 import {
+  generationOptionsSchema,
   matchesQuestionConfigs,
   questionConfigsSchema,
 } from './question-generation.contract';
@@ -87,11 +88,18 @@ export class GenerationExecutionService {
       const questionConfigs = questionConfigsSchema.parse(
         batch.question_configs,
       );
+      const generationOptions = generationOptionsSchema
+        .optional()
+        .parse(batch.generation_options ?? undefined);
       if (batch.source_mode === 'document') {
         const actor = { id: batch.creator.id, role: batch.creator.role };
         const target = await this.generation.authorizeTarget(actor, batch);
         const result = await this.documents.generate(
-          { ...batch, question_configs: questionConfigs },
+          {
+            ...batch,
+            question_configs: questionConfigs,
+            generation_options: generationOptions,
+          },
           target.topic.name,
         );
         await this.generation.authorizeTarget(actor, batch);
@@ -106,6 +114,9 @@ export class GenerationExecutionService {
             source: { mode: 'text', text: batch.source_text },
             question_configs: questionConfigs,
             language: batch.language,
+            ...(generationOptions
+              ? { generation_options: generationOptions }
+              : {}),
             external_processing_consent: Boolean(batch.consented_at),
           },
         );

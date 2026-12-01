@@ -63,7 +63,10 @@ Runtime validation is strict: no numeric/string/boolean coercion or extra fields
 UUID target IDs; trimmed text of 20–20,000 Unicode code points; 1–10
 `question_configs` rows of `SINGLE_CHOICE | MULTIPLE_CHOICE` ×
 `KNOWLEDGE | UNDERSTANDING | APPLYING | ADVANCED` × count, totalling 1–20
-questions; Vietnamese only. Questions are generated in row order. The legacy
+questions. Questions are generated in row order. Optional `generation_options`
+(`output_language`: `vi` or `en`, `reading_level`, and `teacher_note`) are saved
+with the batch and forwarded to AI for text, document and knowledge-plan jobs.
+When omitted, the output language defaults to Vietnamese. The legacy
 single-row form `question_type: SINGLE_CHOICE, question_format, count` is still
 accepted and normalized to one row; sending both forms is rejected. The batch
 stores `question_configs` (migration `20261023120000_add_generation_question_configs`
@@ -71,6 +74,10 @@ backfills old rows); `question_type`/`question_format` columns keep the first ro
 for older readers and `requested_count` is the total.
 Document mode is implemented with an immutable version_id and optional query;
 see [file generation](rag-indexing.md#4-generate-questions-directly-from-an-attached-file-2026-10-23).
+Public question-set links cannot be viewed or downloaded after their batch chapter,
+source document, or source document's chapter is soft-deleted. This is checked
+on every public request in addition to the link's expiry and revocation.
+
 Learning objectives and ESSAY generation remain unsupported. Explicit consent
 is required before source content or queries are disclosed.
 The batch stores the source snapshot and a `consented_at` timestamp.
@@ -508,7 +515,7 @@ stateDiagram-v2
    Rejected/unselected drafts are not inserted. Conflicts reload current data;
    use **Reload** to check network/storage failures.
 
-Labels support vi/en; generated content remains Vietnamese. Unsaved edits disable
+Labels support vi/en; generated content uses the batch's requested language or Vietnamese by default. Unsaved edits disable
 commit; changed item revisions clear their selection. Failed creation requests
 reuse the same key for identical normalized input within the mounted page. A
 browser reload loses this in-memory key: inspect recent batches before submitting

@@ -9,6 +9,7 @@ import {
   IsEnum,
   IsIn,
   IsInt,
+  IsObject,
   IsOptional,
   MaxLength,
   IsString,
@@ -145,6 +146,16 @@ export class CreateGenerationBatchDto {
   @ApiProperty({ enum: ['vi'] })
   @Equals('vi')
   language: string;
+
+  @ApiProperty({
+    required: false,
+    type: Object,
+    description:
+      'Style options {teacher_note<=500, output_language vi|en, reading_level GENERAL|BASIC|ACADEMIC}; validated by the shared schema',
+  })
+  @IsOptional()
+  @IsObject()
+  generation_options?: Record<string, unknown>;
 
   @ApiProperty({
     enum: [true],
