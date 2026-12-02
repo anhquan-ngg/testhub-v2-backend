@@ -82,6 +82,9 @@ export class GenerationBatchService {
       source: command.source,
       question_configs: command.question_configs,
       language: command.language,
+      ...(command.generation_options
+        ? { generation_options: command.generation_options }
+        : {}),
       external_processing_consent: command.external_processing_consent,
     };
     const hash = createHash('sha256')

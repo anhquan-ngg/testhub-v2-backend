@@ -179,6 +179,7 @@ model User {
   questionImports           QuestionImport[]
   questionGenerationBatches QuestionGenerationBatch[]
   questionGenerationReviews QuestionGenerationReview[]
+  questionGenerationShares  QuestionGenerationShare[]
   learningDocuments         LearningDocument[]
   knowledgePlans            KnowledgePlan[]
 
@@ -658,6 +659,8 @@ model QuestionGenerationBatch {
   total_items       Int                           @default(0)
   error_code        String?
   execution_id      String?                       @db.Uuid
+  /// Lecturer style preferences {teacher_note, output_language, reading_level}; never evidence.
+  generation_options Json?
   /// Re-queues after a retryable pre-generation AI failure (never counts ambiguous outcomes).
   generation_retry_count Int                      @default(0)
   lease_expires_at  DateTime?
@@ -671,6 +674,7 @@ model QuestionGenerationBatch {
   attempts          QuestionGenerationAttempt[]
   outbox            QuestionGenerationOutbox?
   reviews           QuestionGenerationReview[]
+  shares            QuestionGenerationShare[]
 
   @@unique([created_by, idempotency_key])
   @@index([created_by, created_at(sort: Desc)])
@@ -732,6 +736,23 @@ model QuestionGenerationReview {
   @@index([batch_id, created_at])
   @@index([item_id, revision])
   @@map("question_generation_reviews")
+}
+
+/// Read-only link to a generated question set; only the SHA-256 of the token is stored.
+model QuestionGenerationShare {
+  id              String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  created_at      DateTime                @default(now())
+  batch_id        String                  @db.Uuid
+  created_by      String                  @db.Uuid
+  token_hash      String                  @unique @db.Char(64)
+  include_answers Boolean                 @default(false)
+  expires_at      DateTime
+  revoked_at      DateTime?
+  batch           QuestionGenerationBatch @relation(fields: [batch_id], references: [id], onDelete: Cascade)
+  creator         User                    @relation(fields: [created_by], references: [id], onDelete: Cascade)
+
+  @@index([batch_id])
+  @@map("question_generation_shares")
 }
 
 model QuestionGenerationAttempt {

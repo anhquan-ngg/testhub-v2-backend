@@ -1,4 +1,4 @@
-﻿import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { DocumentService } from './document.service';
 import { DocumentRepository } from './document.repository';
@@ -126,8 +126,6 @@ describe('Document upload and source boundaries', () => {
     let manager: DocumentService;
     beforeEach(() => {
       lib = {
-        purgeTarget: jest.fn(),
-        activeWork: jest.fn().mockResolvedValue(0),
         purge: jest.fn().mockResolvedValue(undefined),
         rename: jest.fn().mockResolvedValue({ count: 1 }),
         detail: jest.fn().mockResolvedValue({ id: 'doc' }),
@@ -140,98 +138,32 @@ describe('Document upload and source boundaries', () => {
         { enabled: true } as DocumentClient,
       );
     });
-    it('purges archived documents: removes every stored key, then the rows', async () => {
-      lib.purgeTarget.mockResolvedValue({
-        id: 'doc',
-        is_deleted: false,
-        archived_at: new Date(),
-        purged_at: null,
-        versions: [
-          { id: 'v1', upload_key: 'u1', source_key: 's1', artifact_key: null },
-          { id: 'v2', upload_key: 'u2', source_key: null, artifact_key: 'a2' },
-        ],
-      });
-      await manager.purge('owner', 'doc');
-      expect(
-        removeOrThrow.mock.calls.map(([key]) => key as string).sort(),
-      ).toEqual(['a2', 's1', 'u1', 'u2']);
-      expect(lib.purge).toHaveBeenCalledWith('doc');
-    });
-    it('does not purge DB metadata after a partial storage deletion failure; retries safely', async () => {
+    it('uses throwing storage deletion and stops at the first failure', async () => {
       const failure = new Error('storage unavailable');
-      lib.purgeTarget.mockResolvedValue({
-        id: 'doc',
-        is_deleted: false,
-        archived_at: new Date(),
-        purged_at: null,
-        versions: [
-          {
-            id: 'v1',
-            upload_key: 'u1',
-            source_key: 's1',
-            artifact_key: 'a1',
-            superseded_artifact_keys: ['old-a1', 'old-a2'],
-          },
-        ],
-      });
+      const signal = new AbortController().signal;
+      lib.purge.mockImplementation(
+        (
+          _owner: string,
+          _id: string,
+          remove: (
+            keys: ReadonlySet<string>,
+            signal: AbortSignal,
+          ) => Promise<void>,
+        ) => remove(new Set(['upload', 'source', 'artifact']), signal),
+      );
       removeOrThrow
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined)
         .mockResolvedValueOnce(undefined)
         .mockRejectedValueOnce(failure);
       await expect(manager.purge('owner', 'doc')).rejects.toBe(failure);
+      expect(lib.purge).toHaveBeenCalledWith(
+        'owner',
+        'doc',
+        expect.any(Function),
+      );
       expect(removeOrThrow.mock.calls).toEqual([
-        ['u1'],
-        ['s1'],
-        ['a1'],
-        ['old-a1'],
-        ['old-a2'],
+        ['upload', signal],
+        ['source', signal],
       ]);
-      expect(lib.purge).not.toHaveBeenCalled();
-      await manager.purge('owner', 'doc');
-      expect(removeOrThrow.mock.calls.slice(5)).toEqual([
-        ['u1'],
-        ['s1'],
-        ['a1'],
-        ['old-a1'],
-        ['old-a2'],
-      ]);
-      expect(lib.purge).toHaveBeenCalledTimes(1);
-      expect(lib.purge.mock.invocationCallOrder[0]).toBeGreaterThan(
-        removeOrThrow.mock.invocationCallOrder.at(-1) ?? 0,
-      );
-    });
-    it('rejects purge unless archived/revoked and idle; replays when purged', async () => {
-      lib.purgeTarget.mockResolvedValue({
-        id: 'doc',
-        is_deleted: false,
-        archived_at: null,
-        purged_at: null,
-        versions: [],
-      });
-      await expect(manager.purge('owner', 'doc')).rejects.toBeInstanceOf(
-        ConflictException,
-      );
-      lib.purgeTarget.mockResolvedValue({
-        id: 'doc',
-        is_deleted: true,
-        archived_at: null,
-        purged_at: null,
-        versions: [],
-      });
-      lib.activeWork.mockResolvedValue(2);
-      await expect(manager.purge('owner', 'doc')).rejects.toBeInstanceOf(
-        ConflictException,
-      );
-      lib.purgeTarget.mockResolvedValue({ id: 'doc', purged_at: new Date() });
-      await manager.purge('owner', 'doc');
-      lib.purgeTarget.mockResolvedValue(null);
-      await expect(manager.purge('owner', 'doc')).rejects.toBeInstanceOf(
-        NotFoundException,
-      );
-      expect(lib.purge).not.toHaveBeenCalled();
-      expect(removeOrThrow).not.toHaveBeenCalled();
     });
     it('validates rename and hides foreign documents', async () => {
       await expect(

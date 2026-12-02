@@ -110,6 +110,9 @@ export class QuestionGenerationService {
       text: command.source.text,
       topic: Array.from(owned.topic.name.trim()).slice(0, 200).join('') || null,
       question_configs: command.question_configs,
+      ...(command.generation_options
+        ? { generation_options: command.generation_options }
+        : {}),
     });
     // Ownership may be revoked while the external call is running.
     await this.authorizeTarget(actor, command);

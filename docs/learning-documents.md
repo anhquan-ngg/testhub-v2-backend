@@ -240,12 +240,19 @@ deletion. Replaced extraction checkpoints are retained in a durable per-version
 superseded-artifact ledger in the same fenced transaction that publishes the new
 checkpoint. Explicit purge removes these recorded artifacts as well as the current
 artifact/source/upload objects; failed deletion retains the ledger for retry.
-Purge waits for active plans/batches and QUEUED or PROCESSING OCR versions.
+Purge requires an archived or revoked document and returns `409` while a plan,
+question batch, or QUEUED/PROCESSING OCR version is active. It locks the document
+and existing versions before reading their storage keys. A publication that
+commits first is included in the snapshot; a publication that loses to purge
+cannot update the purged version. Storage deletion has a 30-second budget per
+request. On storage failure or timeout the recorded keys remain available;
+retrying purge can safely delete keys that are already absent.
 The additive `20261130150000_document_superseded_artifacts` migration must be
 applied by an operator before deploying the updated API/worker; it is not applied
 automatically by this change. Other storage callers retain best-effort removal.
-Broader lifecycle/retention policy is separate; this does not promise automatic
-purge or discovery of obsolete keys already orphaned before the ledger existed.
+Broader lifecycle/retention policy is separate. Purge deletes recorded objects;
+it does not discover untracked objects, such as uploads that never published
+or obsolete keys already orphaned before the ledger existed.
 
 ## Verification commands and boundaries
 

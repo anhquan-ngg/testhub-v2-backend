@@ -418,26 +418,13 @@ export class DocumentService {
    * revoked and free of active plans, batches and OCR. Retained checkpoints are
    * included; failed object deletion keeps all identities available for retry.
    */
-  async purge(ownerId: string, id: string): Promise<void> {
-    const target = await this.repository.purgeTarget(ownerId, id);
-    if (!target) throw new NotFoundException('Document unavailable');
-    if (target.purged_at) return;
-    if (!target.is_deleted && !target.archived_at)
-      throw new ConflictException(
-        'Archive or revoke the document before purge',
-      );
-    if (await this.repository.activeWork(id))
-      throw new ConflictException('Document has active generation work');
-    const keys = target.versions.flatMap((version) =>
-      [
-        version.upload_key,
-        version.source_key,
-        version.artifact_key,
-        ...(version.superseded_artifact_keys ?? []),
-      ].filter((key): key is string => !!key),
-    );
-    for (const key of keys) await this.storage.removeOrThrow(key);
-    await this.repository.purge(id);
+  purge(ownerId: string, id: string): Promise<void> {
+    return this.repository.purge(ownerId, id, async (keys, signal) => {
+      for (const key of keys) {
+        signal.throwIfAborted();
+        await this.storage.removeOrThrow(key, signal);
+      }
+    });
   }
 
   /** Paginated version history beyond the bounded summary. */

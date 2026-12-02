@@ -13,6 +13,7 @@ import {
 } from './question-generation.errors';
 import {
   GenerationCommand,
+  GenerationOptions,
   QuestionConfig,
 } from './question-generation.contract';
 import { QuestionProvenance } from './grounded-generation.contract';
@@ -145,7 +146,10 @@ export class DocumentGenerationService {
   }
   /** Recheck all source/index identities around the only paid generation invocation. */
   async generate(
-    input: SourceInput & { question_configs: QuestionConfig[] },
+    input: SourceInput & {
+      question_configs: QuestionConfig[];
+      generation_options?: GenerationOptions;
+    },
     topic: string,
   ) {
     this.enabled();
@@ -181,6 +185,9 @@ export class DocumentGenerationService {
         query,
         top_k: 8,
         question_configs: input.question_configs,
+        ...(input.generation_options
+          ? { generation_options: input.generation_options }
+          : {}),
         ...(plan
           ? { plan_items: plan.items.map(({ node_id, ...item }) => item) }
           : {}),

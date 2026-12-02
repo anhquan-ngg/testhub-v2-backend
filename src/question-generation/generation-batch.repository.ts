@@ -18,6 +18,7 @@ import {
   UserStatus,
 } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
+import { qualityWarningsFor } from './draft-quality';
 import { PrismaService } from '../prisma/prisma.service';
 import { totalQuestionCount } from './question-generation.contract';
 import type {
@@ -57,6 +58,37 @@ const publicBatchSelect = {
 @Injectable()
 export class GenerationBatchRepository {
   constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * A share row already proves the owner created the link, but the batch must
+   * still have an active lecturer, subject and non-deleted source targets.
+   */
+  ownerScope_forShare(): Prisma.QuestionGenerationBatchWhereInput {
+    return {
+      creator: { role: UserRole.LECTURER, status: UserStatus.ACTIVE },
+      topic: { is_deleted: false },
+      AND: [
+        { OR: [{ chapter_id: null }, { chapter: { is_deleted: false } }] },
+        {
+          OR: [
+            { source_mode: 'text' },
+            {
+              source_mode: 'document',
+              sourceVersion: {
+                document: {
+                  is_deleted: false,
+                  OR: [
+                    { chapter_id: null },
+                    { chapter: { is_deleted: false } },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
 
   /** Scope reads to current ownership, active targets and the original creator. */
   ownerScope(ownerId: string): Prisma.QuestionGenerationBatchWhereInput {
@@ -178,10 +210,19 @@ export class GenerationBatchRepository {
             throw new ConflictException(
               'Document source is no longer available',
             );
-          await tx.learningDocument.update({
-            where: { id: version.document_id },
+          const locked = await tx.learningDocument.updateMany({
+            where: {
+              id: version.document_id,
+              created_by: ownerId,
+              is_deleted: false,
+              archived_at: null,
+            },
             data: { last_used_at: new Date() },
           });
+          if (!locked.count)
+            throw new ConflictException(
+              'Document source is no longer available',
+            );
         }
         return tx.questionGenerationBatch.create({
           data: {
@@ -220,6 +261,9 @@ export class GenerationBatchRepository {
             question_configs: command.question_configs,
             requested_count: totalQuestionCount(command.question_configs),
             language: command.language,
+            ...(command.generation_options
+              ? { generation_options: command.generation_options }
+              : {}),
             consented_at: new Date(),
             outbox: { create: {} },
           },
@@ -493,7 +537,7 @@ export class GenerationBatchRepository {
           data: question,
           ...(provenance ? { provenance: provenance[index] } : {}),
           errors: [],
-          warnings: [],
+          warnings: qualityWarningsFor(question),
           fingerprint: createHash('sha256')
             .update(JSON.stringify(question))
             .digest('hex'),

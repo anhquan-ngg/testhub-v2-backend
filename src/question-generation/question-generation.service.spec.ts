@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { AiQuestionClient } from './ai-question-client.service';
 import { AI_HTTP_FETCH, AI_SERVICE_OPTIONS } from './ai-service.config';
 import { readContractFixture } from './fixtures/contract-fixture';
+import { aiGenerateRequestSchema } from './question-generation.contract';
 import { QuestionGenerationModule } from './question-generation.module';
 import { QuestionGenerationRepository } from './question-generation.repository';
 import { QuestionGenerationService } from './question-generation.service';
@@ -50,6 +51,24 @@ describe('QuestionGenerationService authorization', () => {
     expect(repository.findOwnedTarget.mock.invocationCallOrder[0]).toBeLessThan(
       client.generate.mock.invocationCallOrder[0],
     );
+  });
+
+  it('forwards normalized text generation options through the internal request schema', async () => {
+    const { service, client } = setup();
+    const options = {
+      output_language: 'en',
+      reading_level: 'BASIC',
+      teacher_note: 'Focus on stacks',
+    };
+    await service.generateDrafts(actor, {
+      ...fixture.command,
+      generation_options: options,
+    });
+    const [body] = client.generate.mock.calls[0] as [unknown];
+    expect(aiGenerateRequestSchema.parse(body)).toEqual({
+      ...fixture.internal_request,
+      generation_options: options,
+    });
   });
 
   it.each([UserRole.STUDENT, UserRole.ADMIN])(

@@ -19,6 +19,8 @@ import {
   ocrRequestSchema,
 } from './document-ocr.contract';
 
+const DOCUMENT_PURGE_STORAGE_TIMEOUT_MS = 30_000;
+
 /** Business ownership and fenced processing state. No source text is stored here. */
 @Injectable()
 export class DocumentRepository {
@@ -672,8 +674,12 @@ export class DocumentRepository {
   }
 
   /** Owner lookup for purge; unlike scope(), revoked documents remain reachable. */
-  purgeTarget(ownerId: string, id: string) {
-    return this.prisma.learningDocument.findFirst({
+  private purgeTarget(
+    tx: Prisma.TransactionClient,
+    ownerId: string,
+    id: string,
+  ) {
+    return tx.learningDocument.findFirst({
       where: { id, created_by: ownerId },
       select: {
         id: true,
@@ -694,61 +700,98 @@ export class DocumentRepository {
   }
 
   /** Work that still needs the document; purge must wait for it to finish. */
-  async activeWork(id: string) {
+  private async activeWork(tx: Prisma.TransactionClient, id: string) {
     const sourceVersion = { document_id: id };
-    const [plans, batches, ocrVersions] = await this.prisma.$transaction([
-      this.prisma.knowledgePlan.count({
-        where: {
-          sourceVersion,
-          status: { in: ['WAITING_SOURCE', 'PREPARING'] },
-        },
-      }),
-      this.prisma.questionGenerationBatch.count({
-        where: {
-          sourceVersion,
-          status: { in: ['QUEUED', 'GENERATING', 'WAITING_SOURCE'] },
-        },
-      }),
-      this.prisma.learningDocumentVersion.count({
-        where: {
-          document_id: id,
-          ocr_request: { not: Prisma.DbNull },
-          status: { in: ['QUEUED', 'PROCESSING'] },
-        },
-      }),
-    ]);
+    const plans = await tx.knowledgePlan.count({
+      where: {
+        sourceVersion,
+        status: { in: ['WAITING_SOURCE', 'PREPARING'] },
+      },
+    });
+    const batches = await tx.questionGenerationBatch.count({
+      where: {
+        sourceVersion,
+        status: { in: ['QUEUED', 'GENERATING', 'WAITING_SOURCE'] },
+      },
+    });
+    const ocrVersions = await tx.learningDocumentVersion.count({
+      where: {
+        document_id: id,
+        ocr_request: { not: Prisma.DbNull },
+        status: { in: ['QUEUED', 'PROCESSING'] },
+      },
+    });
     return plans + batches + ocrVersions;
   }
 
-  /** Clear object identities only after every current/superseded object was removed; keep audit rows. */
-  purge(id: string) {
-    return this.prisma.$transaction(async (tx) => {
-      await tx.learningDocumentIndex.updateMany({
-        where: { version: { document_id: id } },
-        data: {
-          status: 'REVOKED',
-          remote_revoked: false,
-          execution_id: null,
-          lease_expires_at: null,
-        },
-      });
-      await tx.learningDocumentVersion.updateMany({
-        where: { document_id: id },
-        data: {
-          source_key: null,
-          artifact_key: null,
-          superseded_artifact_keys: [],
-          status: 'FAILED',
-          error_code: 'DOCUMENT_PURGED',
-          execution_id: null,
-          lease_expires_at: null,
-        },
-      });
-      return tx.learningDocument.updateMany({
-        where: { id, purged_at: null },
-        data: { is_deleted: true, purged_at: new Date() },
-      });
-    });
+  /** Serialize deletion with version creation and publication, retaining identities on storage failure. */
+  async purge(
+    ownerId: string,
+    id: string,
+    remove: (keys: ReadonlySet<string>, signal: AbortSignal) => Promise<void>,
+  ): Promise<void> {
+    const signal = AbortSignal.timeout(DOCUMENT_PURGE_STORAGE_TIMEOUT_MS);
+    await this.prisma.$transaction(
+      async (tx) => {
+        const owned = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM learning_documents
+          WHERE id = ${id}::uuid AND created_by = ${ownerId}::uuid
+          FOR UPDATE`;
+        if (!owned.length) throw new NotFoundException('Document unavailable');
+        // Parent locking blocks new versions/restores; version locking fences existing publishers.
+        await tx.$queryRaw`
+          SELECT id FROM learning_document_versions
+          WHERE document_id = ${id}::uuid ORDER BY id FOR UPDATE`;
+        const target = await this.purgeTarget(tx, ownerId, id);
+        if (!target) throw new NotFoundException('Document unavailable');
+        if (target.purged_at) return;
+        if (!target.is_deleted && !target.archived_at)
+          throw new ConflictException(
+            'Archive or revoke the document before purge',
+          );
+        if (await this.activeWork(tx, id))
+          throw new ConflictException('Document has active generation work');
+        const keys = new Set<string>();
+        for (const version of target.versions) {
+          keys.add(version.upload_key);
+          if (version.source_key) keys.add(version.source_key);
+          if (version.artifact_key) keys.add(version.artifact_key);
+          for (const key of version.superseded_artifact_keys) keys.add(key);
+        }
+        signal.throwIfAborted();
+        await remove(keys, signal);
+        signal.throwIfAborted();
+        await tx.learningDocumentIndex.updateMany({
+          where: { version: { document_id: id } },
+          data: {
+            status: 'REVOKED',
+            remote_revoked: false,
+            execution_id: null,
+            lease_expires_at: null,
+          },
+        });
+        await tx.learningDocumentVersion.updateMany({
+          where: { document_id: id },
+          data: {
+            source_key: null,
+            artifact_key: null,
+            superseded_artifact_keys: [],
+            status: 'FAILED',
+            error_code: 'DOCUMENT_PURGED',
+            execution_id: null,
+            lease_expires_at: null,
+          },
+        });
+        await tx.learningDocument.updateMany({
+          where: { id, purged_at: null },
+          data: { is_deleted: true, purged_at: new Date() },
+        });
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        timeout: DOCUMENT_PURGE_STORAGE_TIMEOUT_MS + 5_000,
+      },
+    );
   }
 
   /** Uploads that never completed and are past the grace window. */

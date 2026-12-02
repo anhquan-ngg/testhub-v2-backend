@@ -19,11 +19,21 @@ import { GenerationReviewService } from './generation-review.service';
 import { KnowledgePlanService } from './knowledge-plan.service';
 import { KnowledgePlanRepository } from './knowledge-plan.repository';
 import { KnowledgePlanController } from './knowledge-plan.controller';
+import { GenerationToolsService } from './generation-tools.service';
+import {
+  GenerationToolsController,
+  SharedQuestionSetController,
+} from './generation-tools.controller';
 
 /** Public batch API and persistence; queue execution lives in the worker module. */
 @Module({
   imports: [ConfigModule, PrismaModule, RagAccessModule],
-  controllers: [GenerationBatchController, KnowledgePlanController],
+  controllers: [
+    GenerationBatchController,
+    GenerationToolsController,
+    SharedQuestionSetController,
+    KnowledgePlanController,
+  ],
   providers: [
     {
       provide: AI_SERVICE_OPTIONS,
@@ -48,6 +58,7 @@ import { KnowledgePlanController } from './knowledge-plan.controller';
     GenerationBatchService,
     GenerationReviewRepository,
     GenerationReviewService,
+    GenerationToolsService,
     KnowledgePlanRepository,
     KnowledgePlanService,
   ],
