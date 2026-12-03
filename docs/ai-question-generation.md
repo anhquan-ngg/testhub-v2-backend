@@ -74,6 +74,10 @@ backfills old rows); `question_type`/`question_format` columns keep the first ro
 for older readers and `requested_count` is the total.
 Document mode is implemented with an immutable version_id and optional query;
 see [file generation](rag-indexing.md#4-generate-questions-directly-from-an-attached-file-2026-10-23).
+Printable exports preserve line breaks and indentation in question stems and
+options, while escaping their markup. DOCX output removes XML-forbidden
+characters without removing valid Unicode.
+
 Public question-set links cannot be viewed or downloaded after their batch chapter,
 source document, or source document's chapter is soft-deleted. This is checked
 on every public request in addition to the link's expiry and revocation.

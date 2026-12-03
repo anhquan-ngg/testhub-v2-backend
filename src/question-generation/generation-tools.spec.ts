@@ -81,15 +81,32 @@ describe('export rendering', () => {
     ).not.toContain('Đáp án');
   });
 
-  it('strips control characters that would corrupt the document', async () => {
+  it('preserves escaped multiline stems and options in printable HTML', () => {
+    const question = {
+      ...set.questions[0],
+      text: 'Read:\n  <stem>',
+      options: [{ text: 'Line one\n  <option>', isCorrect: true }],
+    };
+    const html = buildHtml({ ...set, questions: [question] });
+    expect(html).toContain('section h2,ol li{white-space:pre-wrap}');
+    expect(html).toContain('<h2>1. Read:\n  &lt;stem&gt;</h2>');
+    expect(html).toContain('<li>Line one\n  &lt;option&gt;</li>');
+  });
+
+  it('strips XML-forbidden characters while preserving valid Unicode', async () => {
     const zip = await JSZip.loadAsync(
       await buildDocx({
         ...set,
-        questions: [{ ...set.questions[0], text: 'bad\u0001char' }],
+        questions: [
+          {
+            ...set.questions[0],
+            text: 'bad\u0001\uFFFE\uFFFFchar \u00e9\u{1F600}',
+          },
+        ],
       }),
     );
     expect(await zip.file('word/document.xml')!.async('string')).toContain(
-      'badchar',
+      'badchar \u00e9\u{1F600}',
     );
   });
 });
