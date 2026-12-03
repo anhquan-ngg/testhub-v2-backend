@@ -10,7 +10,7 @@ type DraftOption = { text: string; isCorrect: boolean };
 
 // A student sitting an exam has no slide, page or "the document" to consult.
 const SOURCE_REFERENCE =
-  /\b(?:theo|trong|dựa\s+(?:vào|trên)|căn\s+cứ)\s+(?:phần|mục|tài\s+liệu|slide|trang|bài\s+giảng|nội\s+dung|đoạn|văn\s+bản)\b|\b(?:according\s+to|based\s+on|in)\s+(?:the\s+)?(?:document|text(?!\s+editor\b)|slide|passage|excerpt|section|page)\b(?![-\u2010-\u2015])|\b(?:slide|trang|page)\s*\d+\b|\bexcerpt\b/i;
+  /\b(?:theo|trong|dựa\s+(?:vào|trên)|căn\s+cứ)\s+(?:phần|mục|tài\s+liệu|slide|trang|bài\s+giảng|nội\s+dung|đoạn|văn\s+bản)\b|\b(?:according\s+to|based\s+on|in)\s+(?:the\s+)?(?:document|text(?:\s+editor['\u2019]s\s+manual|(?!\s+editor\b))|slide|passage|excerpt|section|page)\b(?![-\u2010\u2011])|\b(?:slide|trang|page)\s*\d+\b|\bexcerpt\b/i;
 
 const MIN_OPTIONS_FOR_LENGTH_CHECK = 3;
 const LENGTH_RATIO = 1.8;

@@ -8,6 +8,10 @@ describe('draftQualityWarnings', () => {
       'Theo phần Motivation trong tài liệu, chuẩn hóa là quá trình nào?',
       'Dựa vào slide 7, anomaly là gì?',
       'According to the document, what is normalization?',
+      "According to the text editor's manual, what is X?",
+      'Based on the text editor\u2019s manual, what is X?',
+      'According to the document\u2014what is X?',
+      'According to the document\u2013what is X?',
     ])
       expect(
         draftQualityWarnings(stem, [
