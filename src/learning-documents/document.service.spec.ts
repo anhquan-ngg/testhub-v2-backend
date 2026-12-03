@@ -145,11 +145,8 @@ describe('Document upload and source boundaries', () => {
         (
           _owner: string,
           _id: string,
-          remove: (
-            keys: ReadonlySet<string>,
-            signal: AbortSignal,
-          ) => Promise<void>,
-        ) => remove(new Set(['upload', 'source', 'artifact']), signal),
+          remove: (key: string, signal: AbortSignal) => Promise<void>,
+        ) => remove('upload', signal).then(() => remove('source', signal)),
       );
       removeOrThrow
         .mockResolvedValueOnce(undefined)

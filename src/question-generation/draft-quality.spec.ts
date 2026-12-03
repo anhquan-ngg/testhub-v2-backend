@@ -28,6 +28,18 @@ describe('draftQualityWarnings', () => {
     ).toEqual([]);
   });
 
+  it.each([
+    'In document-oriented databases, what is a collection?',
+    'Which shortcut works in the text editor?',
+  ])(
+    'does not treat technical terminology as a source reference: %s',
+    (stem) => {
+      expect(qualityWarningsFor({ question_text: stem, options: [] })).toEqual(
+        [],
+      );
+    },
+  );
+
   it('flags a single correct option that is much longer than every distractor', () => {
     const warnings = draftQualityWarnings('Chuẩn hóa là gì?', [
       option(

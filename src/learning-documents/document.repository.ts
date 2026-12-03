@@ -724,27 +724,37 @@ export class DocumentRepository {
     return plans + batches + ocrVersions;
   }
 
-  /** Serialize deletion with version creation and publication, retaining identities on storage failure. */
+  /** Freeze the deletion manifest before touching storage, then checkpoint confirmed removals. */
   async purge(
     ownerId: string,
     id: string,
-    remove: (keys: ReadonlySet<string>, signal: AbortSignal) => Promise<void>,
+    remove: (key: string, signal: AbortSignal) => Promise<void>,
   ): Promise<void> {
-    const signal = AbortSignal.timeout(DOCUMENT_PURGE_STORAGE_TIMEOUT_MS);
-    await this.prisma.$transaction(
+    const lockDocument = async (tx: Prisma.TransactionClient) => {
+      const [owned] = await tx.$queryRaw<
+        {
+          purged_at: Date | null;
+          purge_started_at: Date | null;
+          purge_pending_keys: string[];
+        }[]
+      >`
+        SELECT purged_at, purge_started_at, purge_pending_keys FROM learning_documents
+        WHERE id = ${id}::uuid AND created_by = ${ownerId}::uuid
+        FOR UPDATE`;
+      if (!owned) throw new NotFoundException('Document unavailable');
+      return owned;
+    };
+    const started = await this.prisma.$transaction(
       async (tx) => {
-        const owned = await tx.$queryRaw<{ id: string }[]>`
-          SELECT id FROM learning_documents
-          WHERE id = ${id}::uuid AND created_by = ${ownerId}::uuid
-          FOR UPDATE`;
-        if (!owned.length) throw new NotFoundException('Document unavailable');
-        // Parent locking blocks new versions/restores; version locking fences existing publishers.
+        const owned = await lockDocument(tx);
+        if (owned.purged_at) return false;
+        if (owned.purge_started_at) return true;
+        // Wait out in-flight publishers before taking the immutable key snapshot.
         await tx.$queryRaw`
-          SELECT id FROM learning_document_versions
-          WHERE document_id = ${id}::uuid ORDER BY id FOR UPDATE`;
+        SELECT id FROM learning_document_versions
+        WHERE document_id = ${id}::uuid ORDER BY id FOR UPDATE`;
         const target = await this.purgeTarget(tx, ownerId, id);
         if (!target) throw new NotFoundException('Document unavailable');
-        if (target.purged_at) return;
         if (!target.is_deleted && !target.archived_at)
           throw new ConflictException(
             'Archive or revoke the document before purge',
@@ -758,11 +768,25 @@ export class DocumentRepository {
           if (version.artifact_key) keys.add(version.artifact_key);
           for (const key of version.superseded_artifact_keys) keys.add(key);
         }
-        signal.throwIfAborted();
-        await remove(keys, signal);
-        signal.throwIfAborted();
+        await tx.learningDocument.updateMany({
+          where: { id },
+          data: {
+            is_deleted: true,
+            purge_started_at: new Date(),
+            purge_pending_keys: [...keys],
+          },
+        });
+        await tx.learningDocumentVersion.updateMany({
+          where: { document_id: id },
+          data: {
+            status: 'FAILED',
+            error_code: 'DOCUMENT_PURGING',
+            execution_id: null,
+            lease_expires_at: null,
+          },
+        });
         await tx.learningDocumentIndex.updateMany({
-          where: { version: { document_id: id } },
+          where: { version: { document_id: id }, status: { not: 'REVOKED' } },
           data: {
             status: 'REVOKED',
             remote_revoked: false,
@@ -770,21 +794,48 @@ export class DocumentRepository {
             lease_expires_at: null,
           },
         });
+        return true;
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+    );
+    if (!started) return;
+
+    const outcome = await this.prisma.$transaction(
+      async (tx) => {
+        const { purged_at, purge_pending_keys } = await lockDocument(tx);
+        if (purged_at) return;
+        const signal = AbortSignal.timeout(DOCUMENT_PURGE_STORAGE_TIMEOUT_MS);
+        let removed = 0;
+        try {
+          for (const key of purge_pending_keys) {
+            signal.throwIfAborted();
+            await remove(key, signal);
+            removed++;
+          }
+        } catch (error: unknown) {
+          if (removed)
+            await tx.learningDocument.updateMany({
+              where: { id },
+              data: { purge_pending_keys: purge_pending_keys.slice(removed) },
+            });
+          return { error };
+        }
         await tx.learningDocumentVersion.updateMany({
           where: { document_id: id },
           data: {
             source_key: null,
             artifact_key: null,
             superseded_artifact_keys: [],
-            status: 'FAILED',
             error_code: 'DOCUMENT_PURGED',
-            execution_id: null,
-            lease_expires_at: null,
           },
         });
         await tx.learningDocument.updateMany({
           where: { id, purged_at: null },
-          data: { is_deleted: true, purged_at: new Date() },
+          data: {
+            purged_at: new Date(),
+            purge_started_at: null,
+            purge_pending_keys: [],
+          },
         });
       },
       {
@@ -792,6 +843,8 @@ export class DocumentRepository {
         timeout: DOCUMENT_PURGE_STORAGE_TIMEOUT_MS + 5_000,
       },
     );
+    // Propagate storage failure only after the transaction commits its progress.
+    if (outcome) throw outcome.error;
   }
 
   /** Uploads that never completed and are past the grace window. */

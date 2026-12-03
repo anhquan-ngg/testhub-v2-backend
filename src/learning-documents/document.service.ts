@@ -416,15 +416,12 @@ export class DocumentService {
   /**
    * Irreversibly delete stored bytes. Requires the document to be archived or
    * revoked and free of active plans, batches and OCR. Retained checkpoints are
-   * included; failed object deletion keeps all identities available for retry.
+   * included; retries resume from storage keys not yet confirmed deleted.
    */
   purge(ownerId: string, id: string): Promise<void> {
-    return this.repository.purge(ownerId, id, async (keys, signal) => {
-      for (const key of keys) {
-        signal.throwIfAborted();
-        await this.storage.removeOrThrow(key, signal);
-      }
-    });
+    return this.repository.purge(ownerId, id, (key, signal) =>
+      this.storage.removeOrThrow(key, signal),
+    );
   }
 
   /** Paginated version history beyond the bounded summary. */
