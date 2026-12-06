@@ -8,6 +8,12 @@ describe('draftQualityWarnings', () => {
       'Theo phần Motivation trong tài liệu, chuẩn hóa là quá trình nào?',
       'Dựa vào slide 7, anomaly là gì?',
       'According to the document, what is normalization?',
+      "According to the text editor's manual, what is X?",
+      'Based on the text editor\u2019s manual, what is X?',
+      'According to the document\u2014what is X?',
+      'According to the document\u2013what is X?',
+      'In the text-based case study, what is X?',
+      'Based on the document-based scenario, what is X?',
     ])
       expect(
         draftQualityWarnings(stem, [
@@ -27,6 +33,19 @@ describe('draftQualityWarnings', () => {
       ]),
     ).toEqual([]);
   });
+
+  it.each([
+    'In document-oriented databases, what is a collection?',
+    'Which shortcut works in the text editor?',
+    'In text-based protocols, what delimits a message?',
+  ])(
+    'does not treat technical terminology as a source reference: %s',
+    (stem) => {
+      expect(qualityWarningsFor({ question_text: stem, options: [] })).toEqual(
+        [],
+      );
+    },
+  );
 
   it('flags a single correct option that is much longer than every distractor', () => {
     const warnings = draftQualityWarnings('Chuẩn hóa là gì?', [

@@ -810,6 +810,8 @@ model LearningDocument {
   archived_at  DateTime?
   last_used_at DateTime?
   purged_at    DateTime?
+  purge_started_at DateTime?
+  purge_pending_keys String[] @default([])
   creator      User                      @relation(fields: [created_by], references: [id], onDelete: Cascade)
   topic        Topic                     @relation(fields: [topic_id], references: [id], onDelete: Cascade)
   chapter      Chapter?                  @relation(fields: [chapter_id], references: [id], onDelete: Cascade)

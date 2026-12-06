@@ -347,6 +347,8 @@ describe('DocumentRepository locked purge', () => {
       is_deleted: false,
       archived_at: new Date(),
       purged_at: null as Date | null,
+      purge_started_at: null as Date | null,
+      purge_pending_keys: [] as string[],
     };
     let lockVersions = () => Promise.resolve();
     const tx = {
@@ -356,7 +358,7 @@ describe('DocumentRepository locked purge', () => {
           statement.includes('FROM learning_documents') &&
           statement.includes('FOR UPDATE')
         )
-          return Promise.resolve([{ id: 'doc' }]);
+          return Promise.resolve([structuredClone(target)]);
         if (
           statement.includes('FROM learning_document_versions') &&
           statement.includes('FOR UPDATE')
@@ -368,8 +370,8 @@ describe('DocumentRepository locked purge', () => {
         findFirst: jest.fn(() =>
           Promise.resolve({ ...target, versions: [structuredClone(version)] }),
         ),
-        updateMany: jest.fn(() => {
-          target.purged_at = new Date();
+        updateMany: jest.fn(({ data }: { data: Partial<typeof target> }) => {
+          Object.assign(target, data);
           return Promise.resolve({ count: 1 });
         }),
       },
@@ -395,8 +397,8 @@ describe('DocumentRepository locked purge', () => {
       'checkpoint',
       'older-checkpoint',
     ]);
-    const remove = jest.fn((keys: ReadonlySet<string>) => {
-      for (const key of keys) objects.delete(key);
+    const remove = jest.fn((key: string) => {
+      objects.delete(key);
       return Promise.resolve();
     });
     return {
@@ -454,29 +456,36 @@ describe('DocumentRepository locked purge', () => {
     expect(tx.learningDocument.updateMany).not.toHaveBeenCalled();
   });
 
-  it('retains current and superseded identities after partial deletion and retries idempotently', async () => {
+  it('persists confirmed deletions and retries only the remaining keys', async () => {
     const { target, version, tx, repository, objects, remove } = purgeFixture();
-    const original = structuredClone(version);
     const failure = new Error('storage unavailable');
-    remove.mockImplementationOnce((keys) => {
-      for (const key of keys) {
-        if (key === 'older-checkpoint') return Promise.reject(failure);
-        objects.delete(key);
-      }
+    remove.mockImplementation((key) => {
+      expect(target.is_deleted).toBe(true);
+      expect(target.purge_started_at).not.toBeNull();
+      if (key === 'older-checkpoint') return Promise.reject(failure);
+      objects.delete(key);
       return Promise.resolve();
     });
     await expect(repository.purge('owner', 'doc', remove)).rejects.toBe(
       failure,
     );
     expect(objects).toEqual(new Set(['older-checkpoint']));
-    expect(version).toEqual(original);
+    expect(version.artifact_key).toBe('checkpoint');
+    expect(version.superseded_artifact_keys).toEqual(['older-checkpoint']);
     expect(target.purged_at).toBeNull();
-    expect(tx.learningDocumentIndex.updateMany).not.toHaveBeenCalled();
-    await repository.purge('owner', 'doc', remove);
-    await repository.purge('owner', 'doc', remove);
+    expect(target.purge_pending_keys).toEqual(['older-checkpoint']);
+    expect(tx.learningDocumentIndex.updateMany).toHaveBeenCalledTimes(1);
+    const retry = jest.fn((key: string) => {
+      objects.delete(key);
+      return Promise.resolve();
+    });
+    await repository.purge('owner', 'doc', retry);
+    await repository.purge('owner', 'doc', retry);
     expect(objects.size).toBe(0);
     expect(target.purged_at).not.toBeNull();
-    expect(remove).toHaveBeenCalledTimes(2);
-    expect(remove.mock.calls[0][0]).toEqual(remove.mock.calls[1][0]);
+    expect(target.purge_pending_keys).toEqual([]);
+    expect(retry.mock.calls).toEqual([
+      ['older-checkpoint', expect.any(AbortSignal)],
+    ]);
   });
 });

@@ -242,11 +242,17 @@ checkpoint. Explicit purge removes these recorded artifacts as well as the curre
 artifact/source/upload objects; failed deletion retains the ledger for retry.
 Purge requires an archived or revoked document and returns `409` while a plan,
 question batch, or QUEUED/PROCESSING OCR version is active. It locks the document
-and existing versions before reading their storage keys. A publication that
-commits first is included in the snapshot; a publication that loses to purge
-cannot update the purged version. Storage deletion has a 30-second budget per
-request. On storage failure or timeout the recorded keys remain available;
-retrying purge can safely delete keys that are already absent.
+and existing versions, records the deletion manifest, and revokes access before
+deleting any objects. A publication that commits first is included in the
+snapshot; later publications cannot update the fenced versions. An in-progress
+purge cannot be undone and is hidden from ordinary library views.
+Storage deletion has a 30-second budget per request. A storage failure or timeout
+commits the confirmed deletions without marking the purge complete. Retry the
+same `POST /learning-documents/:id/purge` with the document ID to resume from the
+remaining keys. An interrupted or uncommitted checkpoint can repeat an idempotent
+object delete. Success is returned only after all recorded keys are deleted.
+Apply the additive `20261202030000_document_purge_progress` migration before
+deploying this release; the migration is not applied automatically.
 The additive `20261130150000_document_superseded_artifacts` migration must be
 applied by an operator before deploying the updated API/worker; it is not applied
 automatically by this change. Other storage callers retain best-effort removal.
