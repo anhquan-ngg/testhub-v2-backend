@@ -12,6 +12,8 @@ describe('draftQualityWarnings', () => {
       'Based on the text editor\u2019s manual, what is X?',
       'According to the document\u2014what is X?',
       'According to the document\u2013what is X?',
+      'In the text-based case study, what is X?',
+      'Based on the document-based scenario, what is X?',
     ])
       expect(
         draftQualityWarnings(stem, [
@@ -35,6 +37,7 @@ describe('draftQualityWarnings', () => {
   it.each([
     'In document-oriented databases, what is a collection?',
     'Which shortcut works in the text editor?',
+    'In text-based protocols, what delimits a message?',
   ])(
     'does not treat technical terminology as a source reference: %s',
     (stem) => {
