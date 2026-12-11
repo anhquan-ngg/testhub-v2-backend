@@ -126,6 +126,7 @@ integration('NestJS -> FastAPI real HTTP contract (fake LLM)', () => {
     );
     const result = await client.generate({
       ...fixture.internal_request,
+      text: `${fixture.internal_request.text}\nA stack uses last-in, first-out (LIFO).`,
       question_configs: [
         ...fixture.internal_request.question_configs,
         { question_type: 'ESSAY', question_format: 'KNOWLEDGE', count: 1 },
