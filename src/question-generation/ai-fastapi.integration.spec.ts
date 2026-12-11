@@ -114,6 +114,31 @@ integration('NestJS -> FastAPI real HTTP contract (fake LLM)', () => {
     );
   });
 
+  it('reads choices and short answers from the same FastAPI text response', async () => {
+    const client = new AiQuestionClient(
+      {
+        enabled: true,
+        generateUrl,
+        token: 'contract-only-internal-token-123456789',
+        timeoutMs: 5_000,
+      },
+      fetch,
+    );
+    const result = await client.generate({
+      ...fixture.internal_request,
+      question_configs: [
+        ...fixture.internal_request.question_configs,
+        { question_type: 'ESSAY', question_format: 'KNOWLEDGE', count: 1 },
+      ],
+    });
+    expect(result.questions[0]).toEqual(fixture.internal_response.questions[0]);
+    expect(result.questions[1]).toMatchObject({
+      question_type: 'ESSAY',
+      options: [],
+      correct_answer: 'LIFO',
+    });
+  });
+
   it('maps actual FastAPI token rejection to a safe integration error', async () => {
     const client = new AiQuestionClient(
       {
@@ -258,6 +283,20 @@ integration('NestJS -> FastAPI real HTTP contract (fake LLM)', () => {
       );
       expect(generated.questions[0].citations[0].quote).toContain('LIFO');
       expect(generated.contract_version).toBe('rag-generation.v1');
+      if (status === 'EXTRACTED') {
+        const short = await client.generate({
+          ...query,
+          question_configs: [
+            { question_type: 'ESSAY', question_format: 'KNOWLEDGE', count: 1 },
+          ],
+        });
+        expect(short.questions[0]).toMatchObject({
+          question_type: 'ESSAY',
+          options: [],
+          correct_answer: 'LIFO',
+        });
+        expect(short.questions[0].citations[0].quote).toContain('LIFO');
+      }
       await client.revoke(command);
       await expect(client.retrieve(query)).rejects.toMatchObject({
         code: 'RAG_SCOPE_UNAVAILABLE',

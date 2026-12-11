@@ -16,6 +16,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { GENERATION_QUESTION_TYPES } from '../question-generation.contract';
 import { QuestionConfigDto } from './create-generation-batch.dto';
 
 export class PlanSourceUnitDto {
@@ -50,8 +51,8 @@ export class MatrixRowDto {
   @IsString()
   @MaxLength(400)
   objective: string;
-  @ApiProperty({ enum: ['SINGLE_CHOICE', 'MULTIPLE_CHOICE'] })
-  @IsIn(['SINGLE_CHOICE', 'MULTIPLE_CHOICE'])
+  @ApiProperty({ enum: GENERATION_QUESTION_TYPES })
+  @IsIn(GENERATION_QUESTION_TYPES)
   question_type: string;
   @ApiProperty({ type: [PlanSourceUnitDto] })
   @IsArray()

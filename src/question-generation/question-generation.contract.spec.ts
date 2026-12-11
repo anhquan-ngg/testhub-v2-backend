@@ -66,12 +66,17 @@ describe('text-generation.v1 contract', () => {
       {
         question_type: 'SINGLE_CHOICE',
         question_format: 'KNOWLEDGE',
-        count: 12,
+        count: 10,
       },
       {
         question_type: 'MULTIPLE_CHOICE',
         question_format: 'APPLYING',
         count: 8,
+      },
+      {
+        question_type: 'ESSAY',
+        question_format: 'UNDERSTANDING',
+        count: 2,
       },
     ];
     expect(
@@ -86,7 +91,7 @@ describe('text-generation.v1 contract', () => {
     { question_configs: [] },
     {
       question_configs: [
-        { question_type: 'ESSAY', question_format: 'KNOWLEDGE', count: 1 },
+        { question_type: 'TRUE_FALSE', question_format: 'KNOWLEDGE', count: 1 },
       ],
     },
     {
@@ -132,6 +137,8 @@ describe('text-generation.v1 contract', () => {
 
   it('applies the correct-option rule of each question type', () => {
     const question = fixture.internal_response.questions[0];
+    if (question.question_type === 'ESSAY')
+      throw new Error('Expected a choice fixture');
     const multiple = (correct: number) => ({
       ...question,
       question_type: 'MULTIPLE_CHOICE',
@@ -149,6 +156,44 @@ describe('text-generation.v1 contract', () => {
     expect(
       generatedQuestionSchema.safeParse({ ...question, question_type: 'ESSAY' })
         .success,
+    ).toBe(false);
+  });
+
+  it('requires one short answer with no options and maps it to existing bank fields', () => {
+    const question = {
+      question_text:
+        'What normal form requires atomic values? Enter its abbreviation.',
+      question_type: 'ESSAY',
+      question_format: 'KNOWLEDGE',
+      options: [],
+      correct_answer: '  1NF  ',
+    };
+    const parsed = generatedQuestionSchema.parse(question);
+    expect(parsed.correct_answer).toBe('1NF');
+    expect(
+      toQuestionBankDraft(parsed, fixture.command.chapter_id ?? ''),
+    ).toMatchObject({
+      question_type: 'ESSAY',
+      options: null,
+      correct_answer: '1NF',
+    });
+    for (const correct_answer of [
+      null,
+      '',
+      '  ',
+      '1NF\nFirst normal form',
+      'x'.repeat(201),
+      ['1NF'],
+    ])
+      expect(
+        generatedQuestionSchema.safeParse({ ...question, correct_answer })
+          .success,
+      ).toBe(false);
+    expect(
+      generatedQuestionSchema.safeParse({
+        ...question,
+        options: [{ text: '1NF', isCorrect: true }],
+      }).success,
     ).toBe(false);
   });
 
@@ -207,11 +252,13 @@ describe('text-generation.v1 contract', () => {
       chapter_id: fixture.command.chapter_id,
       options: JSON.stringify(question.options),
     });
-    expect(JSON.parse(bank.options)).toEqual(question.options);
+    expect(bank.options).toBe(JSON.stringify(question.options));
   });
 
   it('rejects wrong answers, duplicate choices and duplicate questions', () => {
     const question = fixture.internal_response.questions[0];
+    if (question.question_type === 'ESSAY')
+      throw new Error('Expected a choice fixture');
     const invalid = [
       {
         ...question,

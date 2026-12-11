@@ -17,12 +17,15 @@ export const MAX_GENERATION_CONFIGS = 20;
 export const GENERATION_QUESTION_TYPES = [
   QuestionType.SINGLE_CHOICE,
   QuestionType.MULTIPLE_CHOICE,
+  QuestionType.ESSAY,
 ] as const;
 export type GenerationQuestionType = (typeof GENERATION_QUESTION_TYPES)[number];
+type GenerationChoiceType = Exclude<GenerationQuestionType, 'ESSAY'>;
+export const MAX_SHORT_ANSWER_LENGTH = 200;
 
 /** SINGLE_CHOICE has one correct option; MULTIPLE_CHOICE has two or more, never all. */
 export function hasValidAnswers(
-  questionType: GenerationQuestionType,
+  questionType: GenerationChoiceType,
   options: { isCorrect: boolean }[],
 ): boolean {
   const correct = options.filter((option) => option.isCorrect).length;
@@ -35,24 +38,51 @@ const optionSchema = z
   .object({ text: boundedText(1, 500), isCorrect: z.boolean() })
   .strict();
 
-export const generatedQuestionBaseSchema = z
+const generatedQuestionFields = {
+  question_text: boundedText(1, 2_000),
+  question_format: z.nativeEnum(QuestionFormat),
+};
+
+export const generatedChoiceQuestionSchema = z
   .object({
-    question_text: boundedText(1, 2_000),
+    ...generatedQuestionFields,
+    question_type: z.enum(['SINGLE_CHOICE', 'MULTIPLE_CHOICE']),
     options: z.array(optionSchema).length(4),
-    question_type: z.enum(GENERATION_QUESTION_TYPES),
-    question_format: z.nativeEnum(QuestionFormat),
     correct_answer: z.null(),
   })
   .strict();
 
-export const generatedQuestionSchema = generatedQuestionBaseSchema
-  .refine(({ question_type, options }) =>
-    hasValidAnswers(question_type, options),
-  )
-  .refine(
-    ({ options }) =>
-      new Set(options.map((option) => option.text.toLowerCase())).size === 4,
+export const generatedShortAnswerQuestionSchema = z
+  .object({
+    ...generatedQuestionFields,
+    question_type: z.literal('ESSAY'),
+    options: z.tuple([]),
+    correct_answer: boundedText(1, MAX_SHORT_ANSWER_LENGTH).refine(
+      (answer) => !/[\r\n\v\f\u0085\u2028\u2029]/.test(answer),
+    ),
+  })
+  .strict();
+
+type DraftAnswer =
+  | z.infer<typeof generatedChoiceQuestionSchema>
+  | z.infer<typeof generatedShortAnswerQuestionSchema>;
+
+/** On top of the draft shape, require valid counts and distinct choice options. */
+export function hasValidDraftAnswers(question: DraftAnswer): boolean {
+  return (
+    question.question_type === 'ESSAY' ||
+    (hasValidAnswers(question.question_type, question.options) &&
+      new Set(question.options.map(({ text }) => text.toLowerCase())).size ===
+        4)
   );
+}
+
+export const generatedQuestionSchema = z
+  .discriminatedUnion('question_type', [
+    generatedChoiceQuestionSchema,
+    generatedShortAnswerQuestionSchema,
+  ])
+  .refine(hasValidDraftAnswers);
 
 /** One requested row: question type, cognitive level and number of questions. */
 export const questionConfigSchema = z
@@ -271,13 +301,13 @@ export const GENERATION_DRAFT_STATUSES = [
 export type QuestionBankDraft = {
   chapter_id: string;
   question_text: string;
-  options: string;
+  options: string | null;
   question_type: GenerationQuestionType;
   question_format: QuestionFormat;
-  correct_answer: null;
+  correct_answer: string | null;
 };
 
-/** Serialize validated choices for a future approved bank write; performs no IO. */
+/** Map a validated draft to the existing bank storage format; performs no IO. */
 export function toQuestionBankDraft(
   question: GeneratedQuestion,
   chapterId: string,
@@ -286,6 +316,9 @@ export function toQuestionBankDraft(
   return {
     ...validated,
     chapter_id: z.string().uuid().parse(chapterId),
-    options: JSON.stringify(validated.options),
+    options:
+      validated.question_type === 'ESSAY'
+        ? null
+        : JSON.stringify(validated.options),
   };
 }

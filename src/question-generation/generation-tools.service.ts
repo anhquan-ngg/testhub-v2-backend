@@ -101,6 +101,8 @@ export class GenerationToolsService {
     const draft = generatedQuestionSchema.safeParse(item.data);
     if (!draft.success)
       throw new ConflictException('Invalid drafts must be corrected first');
+    if (draft.data.question_type === 'ESSAY')
+      throw new ConflictException('AI rewrite only supports choice questions');
     const provenance = provenanceSchema.safeParse(item.provenance);
     const options = generationOptionsSchema.safeParse(
       item.batch.generation_options ?? undefined,
@@ -192,6 +194,9 @@ export class GenerationToolsService {
         text: question.question_text,
         options: question.options,
         multiple: question.question_type === 'MULTIPLE_CHOICE',
+        ...(includeAnswers && question.question_type === 'ESSAY'
+          ? { correct_answer: question.correct_answer }
+          : {}),
       })),
     };
   }
@@ -352,15 +357,20 @@ export class GenerationToolsService {
       title: set.title,
       include_answers: set.includeAnswers,
       expires_at: share.expires_at,
-      questions: set.questions.map(({ number, text, options, multiple }) => ({
-        number,
-        text,
-        multiple,
-        options: options.map(({ text: optionText, isCorrect }) => ({
-          text: optionText,
-          ...(set.includeAnswers ? { isCorrect } : {}),
-        })),
-      })),
+      questions: set.questions.map(
+        ({ number, text, options, multiple, correct_answer }) => ({
+          number,
+          text,
+          multiple,
+          ...(set.includeAnswers && correct_answer !== undefined
+            ? { correct_answer }
+            : {}),
+          options: options.map(({ text: optionText, isCorrect }) => ({
+            text: optionText,
+            ...(set.includeAnswers ? { isCorrect } : {}),
+          })),
+        }),
+      ),
     };
   }
 
