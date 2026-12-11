@@ -31,6 +31,7 @@ import { QuestionGenerationService } from './question-generation.service';
 import { readContractFixture } from './fixtures/contract-fixture';
 import { AI_GENERATION_QUEUE } from './question-generation.constants';
 import type { GenerationActor } from './question-generation.service';
+import type { GeneratedQuestion } from './question-generation.contract';
 import { QuestionGenerationWorkerModule } from './question-generation.worker.module';
 import { ConfigService } from '@nestjs/config';
 
@@ -994,7 +995,7 @@ integration(
       expect(await prisma.question.count()).toBe(before);
     });
 
-    it('recovers cited document output, preserves evidence after edit and commits only approved data', async () => {
+    it('recovers a cited short answer, preserves evidence after edit and commits the approved answer', async () => {
       const sourceHash = 'd'.repeat(64),
         profile = 'e'.repeat(64),
         documentId = randomUUID(),
@@ -1042,6 +1043,9 @@ integration(
         command: {
           ...command,
           source: { mode: 'document', version_id: version, query: 'Stack' },
+          question_configs: [
+            { question_type: 'ESSAY', question_format: 'KNOWLEDGE', count: 1 },
+          ],
         },
       });
       expect(accepted.status).toBe('WAITING_SOURCE');
@@ -1052,7 +1056,7 @@ integration(
       });
       const token = await repository.claim(accepted.id);
       if (!token) throw new Error('Missing execution');
-      const text = 'A stack uses LIFO.';
+      const text = 'A stack uses last in, first out (LIFO).';
       const provenance = [
         {
           contract_version: 'rag-generation.v1' as const,
@@ -1080,7 +1084,16 @@ integration(
           ],
         },
       ];
-      const questions = fixture.internal_response.questions;
+      const questions = [
+        {
+          question_text:
+            'What ordering principle does a stack use? Enter its full name.',
+          question_type: 'ESSAY',
+          question_format: 'KNOWLEDGE',
+          options: [],
+          correct_answer: 'Last in, first out',
+        },
+      ] satisfies GeneratedQuestion[];
       await repository.saveResult(accepted.id, token, questions, provenance);
       await prisma.questionGenerationBatch.update({
         where: { id: accepted.id },
@@ -1096,7 +1109,9 @@ integration(
           revision: item.revision,
           data: {
             ...questions[0],
-            question_text: 'Edited question supported by the same source?',
+            question_text:
+              'Which ordering principle does a stack use? Enter its acronym.',
+            correct_answer: 'LIFO',
           },
         })
         .expect(200);
@@ -1121,7 +1136,15 @@ integration(
       const saved = await prisma.questionGenerationItem.findUniqueOrThrow({
         where: { id: item.id },
       });
-      expect(saved.question_id).not.toBeNull();
+      if (!saved.question_id) throw new Error('Missing committed question');
+      const bank = await prisma.question.findUniqueOrThrow({
+        where: { id: saved.question_id },
+      });
+      expect(bank).toMatchObject({
+        question_type: 'ESSAY',
+        options: null,
+        correct_answer: 'LIFO',
+      });
       expect(saved.provenance).toEqual(provenance[0]);
       await prisma.learningDocument.update({
         where: { id: documentId },

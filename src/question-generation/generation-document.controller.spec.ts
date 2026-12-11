@@ -103,7 +103,7 @@ describe('Document generation public contract', () => {
         count: 2,
       },
       {
-        question_type: 'SINGLE_CHOICE',
+        question_type: 'ESSAY',
         question_format: 'KNOWLEDGE',
         count: 3,
       },
@@ -134,7 +134,10 @@ describe('Document generation public contract', () => {
       { ...command, count: '1' },
       { ...command, question_configs: [{ ...config, count: '1' }] },
       { ...command, question_configs: [{ ...config, essay: true }] },
-      { ...command, question_configs: [{ ...config, question_type: 'ESSAY' }] },
+      {
+        ...command,
+        question_configs: [{ ...config, question_type: 'TRUE_FALSE' }],
+      },
       { ...command, question_configs: [{ ...config, count: 21 }] },
       { ...command, external_processing_consent: false },
       { ...command, source: { mode: 'document', version_id: 'invalid' } },

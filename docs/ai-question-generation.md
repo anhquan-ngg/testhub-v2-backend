@@ -60,8 +60,8 @@ This policy does not repair unrelated existing question CRUD authorization.
 This is the body of the implemented `POST /question-generation-batches` route.
 The frontend mirror is `../testhub-v2/src/types/question-generation.ts`.
 Runtime validation is strict: no numeric/string/boolean coercion or extra fields;
-UUID target IDs; trimmed text of 20–20,000 Unicode code points; 1–10
-`question_configs` rows of `SINGLE_CHOICE | MULTIPLE_CHOICE` ×
+UUID target IDs; trimmed text of 20–20,000 Unicode code points; 1–20
+`question_configs` rows of `SINGLE_CHOICE | MULTIPLE_CHOICE | ESSAY` ×
 `KNOWLEDGE | UNDERSTANDING | APPLYING | ADVANCED` × count, totalling 1–20
 questions. Questions are generated in row order. Optional `generation_options`
 (`output_language`: `vi` or `en`, `reading_level`, and `teacher_note`) are saved
@@ -77,15 +77,21 @@ see [file generation](rag-indexing.md#4-generate-questions-directly-from-an-atta
 Draft quality warnings distinguish source references such as “According to the text editor's manual” from stand-alone technical terms such as `text editor`, `document-oriented` and `text-based protocols`; hyphenated source artifacts such as “the text-based case study” are still flagged. Sentence punctuation such as an em dash does not suppress a source-reference warning.
 
 Printable exports preserve line breaks and indentation in question stems and
-options, while escaping their markup. DOCX output removes XML-forbidden
+options, and consecutive spaces in the printable answer key, while escaping their markup. DOCX output removes XML-forbidden
 characters without removing valid Unicode.
 
 Public question-set links cannot be viewed or downloaded after their batch chapter,
 source document, or source document's chapter is soft-deleted. This is checked
 on every public request in addition to the link's expiry and revocation.
 
-Learning objectives and ESSAY generation remain unsupported. Explicit consent
-is required before source content or queries are disclosed.
+`ESSAY` is short fill-in, not long-form writing. It can be mixed with choice
+questions in one plan. Lecturers can edit and approve its answer before saving;
+AI rewrite remains choice-only. The existing grader compares strings exactly
+(case, punctuation and internal spacing matter); there are no alternative
+answers, rubrics or AI grading. Exports show a blank for the answer and only
+include the model answer when explicitly requested. The same opt-in applies
+on read-only share links. Explicit consent is required before source content
+or queries are disclosed.
 The batch stores the source snapshot and a `consented_at` timestamp.
 
 Authenticated batch API: `POST /question-generation-batches`, returning
@@ -105,7 +111,8 @@ type mirrors these persisted states. Cancellation/expiry are not implemented.
 
 The adapter resolves `topic` from DB; clients cannot supply a display label or
 arbitrary internal URL. Empty topic names become null; names over 200 code points
-are truncated for the provider prompt. Only these three fields leave NestJS:
+are truncated for the provider prompt. Minimal text generation payload (add
+`generation_options` only when requested):
 
 ```json
 {
@@ -122,20 +129,23 @@ for compatibility; NestJS always sends `question_configs`.
 
 `POST /internal/generate` uses `X-Internal-Token`. It receives no user cookie,
 Gemini key, topic/chapter IDs, consent flag, or batch state. The application
-service returns `{topic_id, chapter_id, questions}`. Every question contains
-`question_text`, four distinct `{text,isCorrect}` choices, the requested
-`question_type`/`question_format` of its position, and `correct_answer: null`.
-`SINGLE_CHOICE` has exactly one correct choice; `MULTIPLE_CHOICE` has two or three
-(never all four). The same rule applies to lecturer edits. NestJS independently
-checks unknown fields, lengths, exact count, type/level per position, duplicate
-texts and choices. Duplicate comparison
-uses trimmed lower-case text in NestJS; Python additionally uses Unicode
-`casefold`. This is structural validation, not proof of educational correctness.
+service returns `{topic_id, chapter_id, questions}`. Each draft has the requested
+`question_type`/`question_format` and a `question_text`.
 
-`toQuestionBankDraft(question, chapterId)` is a pure serializer: `options` becomes
-`JSON.stringify(question.options)` and `correct_answer` remains null. Call it
-only after approval/authorization in the commit transaction. It neither marks an
-item approved nor writes to Prisma.
+- Choice drafts have four distinct `{text,isCorrect}` options and `correct_answer: null`.
+  `SINGLE_CHOICE` has one correct choice; `MULTIPLE_CHOICE` has two or three.
+- `ESSAY` drafts have `options: []` and one nonblank, trimmed, single-line
+  `correct_answer` of at most 200 Unicode code points.
+
+The same shape applies to lecturer edits, and grounded drafts of all three
+formats require valid source citations. NestJS also checks unknown fields, count,
+slot order and duplicate stems. Structural validation does not prove correctness.
+
+After approval/authorization, `toQuestionBankDraft(question, chapterId)`
+serializes choice options as JSON. For `ESSAY`, it writes `options: null` and
+preserves `correct_answer`, matching existing manually authored short answers.
+No migration is required. Deploy the AI service first, the NestJS API and workers
+second, and the frontend last so no client requests an unsupported `ESSAY` slot.
 
 ## Configuration
 
