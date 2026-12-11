@@ -111,7 +111,8 @@ type mirrors these persisted states. Cancellation/expiry are not implemented.
 
 The adapter resolves `topic` from DB; clients cannot supply a display label or
 arbitrary internal URL. Empty topic names become null; names over 200 code points
-are truncated for the provider prompt. Only these three fields leave NestJS:
+are truncated for the provider prompt. Minimal text generation payload (add
+`generation_options` only when requested):
 
 ```json
 {
