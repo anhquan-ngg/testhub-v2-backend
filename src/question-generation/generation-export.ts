@@ -112,7 +112,7 @@ export function buildHtml(set: ExportSet): string {
     : '';
   return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>${escapeMarkup(
     set.title,
-  )}</title><style>body{font-family:Arial,sans-serif;font-size:13px;line-height:1.5;margin:24px}h1{font-size:20px}h2{font-size:14px;margin:16px 0 4px}ol{margin:4px 0 0 20px}section h2,ol li{white-space:pre-wrap}.hint{color:#555;font-style:italic;margin:0}section{break-inside:avoid}</style></head><body><h1>${escapeMarkup(
+  )}</title><style>body{font-family:Arial,sans-serif;font-size:13px;line-height:1.5;margin:24px}h1{font-size:20px}h2{font-size:14px;margin:16px 0 4px}ol{margin:4px 0 0 20px}section h2,ol li,section.key p{white-space:pre-wrap}.hint{color:#555;font-style:italic;margin:0}section{break-inside:avoid}</style></head><body><h1>${escapeMarkup(
     set.title,
   )}</h1>${items}${key}</body></html>`;
 }

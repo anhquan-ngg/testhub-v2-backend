@@ -94,7 +94,9 @@ describe('export rendering', () => {
       options: [{ text: 'Line one\n  <option>', isCorrect: true }],
     };
     const html = buildHtml({ ...set, questions: [question] });
-    expect(html).toContain('section h2,ol li{white-space:pre-wrap}');
+    expect(html).toContain(
+      'section h2,ol li,section.key p{white-space:pre-wrap}',
+    );
     expect(html).toContain('<h2>1. Read:\n  &lt;stem&gt;</h2>');
     expect(html).toContain('<li>Line one\n  &lt;option&gt;</li>');
   });
@@ -364,6 +366,22 @@ describe('GenerationToolsService', () => {
     expect(without).toContain('________________');
     expect(without).not.toContain('n &lt; 4');
     expect(buildHtml({ ...set, questions })).toContain('n &lt; 4');
+  });
+
+  it('preserves consecutive spaces only in the printable answer key', () => {
+    const questions = [
+      {
+        number: 1,
+        text: 'Điền vào chỗ trống',
+        multiple: false,
+        options: [],
+        correct_answer: 'x  <  y',
+      },
+    ];
+    const html = buildHtml({ ...set, questions });
+    expect(html).toContain('<p>1. x  &lt;  y</p>');
+    expect(html).toContain('section.key p{white-space:pre-wrap}');
+    expect(html).not.toMatch(/(?:^|[,}])\s*p\{white-space:pre-wrap\}/);
   });
 
   it('refuses to export without drafts or with an unknown format', async () => {
