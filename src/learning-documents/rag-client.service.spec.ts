@@ -1,4 +1,5 @@
 import { ConfigService } from '@nestjs/config';
+import { createHash, randomUUID } from 'node:crypto';
 import { RagClient } from './rag-client.service';
 import { DocumentProcessingError } from './document-client.service';
 import { readContractFixture } from '../question-generation/fixtures/contract-fixture';
@@ -31,6 +32,78 @@ describe('RAG generation failure diagnostics', () => {
     fetchMock = jest.spyOn(globalThis, 'fetch');
   });
   afterEach(() => jest.restoreAllMocks());
+
+  it('accepts a grounded short answer only with valid citations and the requested slot type', async () => {
+    const indexId = randomUUID();
+    const text = 'A stack uses last-in, first-out (LIFO).';
+    const chunk = {
+      chunk_id: randomUUID(),
+      index_id: indexId,
+      document_id: randomUUID(),
+      version_id: randomUUID(),
+      kind: 'PAGE',
+      position: 1,
+      ordinal: 0,
+      start_offset: 0,
+      end_offset: text.length,
+      text,
+      text_sha256: createHash('sha256').update(text).digest('hex'),
+      source_sha256: 'a'.repeat(64),
+      similarity: 1,
+    };
+    const short = {
+      question_text: 'Which order does a stack use? Enter the abbreviation.',
+      question_type: 'ESSAY',
+      question_format: 'KNOWLEDGE',
+      options: [],
+      correct_answer: 'LIFO',
+      citations: [{ chunk, quote: 'last-in, first-out (LIFO)' }],
+    };
+    const request = {
+      ...body,
+      index_ids: [indexId],
+      question_configs: [
+        { question_type: 'ESSAY', question_format: 'KNOWLEDGE', count: 1 },
+      ] as const,
+    };
+    const send = (question: typeof short) =>
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            contract_version: 'rag-generation.v1',
+            profile_id: body.profile_id,
+            quality_status: 'UNASSESSED',
+            questions: [question],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+      );
+    send(short);
+    const input = {
+      ...request,
+      question_configs: [...request.question_configs],
+    };
+    await expect(client.generate(input)).resolves.toMatchObject({
+      questions: [short],
+    });
+    send({ ...short, citations: [{ chunk, quote: 'not in source' }] });
+    await expect(client.generate(input)).rejects.toMatchObject({
+      code: 'RAG_OUTPUT_INVALID',
+    });
+    send(short);
+    await expect(
+      client.generate({
+        ...input,
+        question_configs: [
+          {
+            question_type: 'SINGLE_CHOICE',
+            question_format: 'KNOWLEDGE',
+            count: 1,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'RAG_OUTPUT_INVALID' });
+  });
 
   function reply(
     diagnostics: unknown,

@@ -61,8 +61,10 @@
 
 ## Question configs for AI generation (2026-10-23)
 
-- Batch commands accept ordered question_configs (1-10 rows, total <=20,
-  SINGLE_CHOICE|MULTIPLE_CHOICE x QuestionFormat). The legacy single-row
+- Batch commands accept ordered question_configs (1-20 rows, total <=20,
+  SINGLE_CHOICE|MULTIPLE_CHOICE|ESSAY x QuestionFormat). ESSAY is short fill-in:
+  one bounded single-line answer and no options; grading remains exact string match.
+  The legacy single-row
   question_type/question_format/count form is normalized to one row; both forms
   together are rejected. Shared zod contract: question-generation.contract.ts.
 - Migration 20261023120000_add_generation_question_configs adds and backfills

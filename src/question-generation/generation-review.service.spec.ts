@@ -51,6 +51,8 @@ describe('GenerationReviewService boundary', () => {
   it('refuses invalid or non-distinct answers before saving', () => {
     const { repository, service } = setup();
     const question = fixture.internal_response.questions[0];
+    if (question.question_type === 'ESSAY')
+      throw new Error('Expected a choice fixture');
     expect(() =>
       service.edit(actor, 'batch', 'item', {
         revision: 1,
@@ -75,6 +77,29 @@ describe('GenerationReviewService boundary', () => {
     expect(repository.edit).toHaveBeenCalledWith(actor.id, 'batch', 'item', {
       revision: 1,
       data: question,
+    });
+  });
+  it('accepts a normalized short-answer edit but rejects a missing answer', async () => {
+    const { repository, service } = setup();
+    const data = {
+      question_type: 'ESSAY',
+      question_format: 'KNOWLEDGE',
+      question_text:
+        'What ordering principle does a stack use? Enter its abbreviation.',
+      options: [],
+      correct_answer: '  LIFO  ',
+    };
+    expect(() =>
+      service.edit(actor, 'batch', 'item', {
+        revision: 1,
+        data: { ...data, correct_answer: null },
+      }),
+    ).toThrow('Invalid draft/review command');
+    expect(repository.edit).not.toHaveBeenCalled();
+    await service.edit(actor, 'batch', 'item', { revision: 1, data });
+    expect(repository.edit).toHaveBeenCalledWith(actor.id, 'batch', 'item', {
+      revision: 1,
+      data: { ...data, correct_answer: 'LIFO' },
     });
   });
   it('preserves a real revision conflict', async () => {

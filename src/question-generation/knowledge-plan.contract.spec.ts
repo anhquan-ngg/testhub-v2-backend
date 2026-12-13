@@ -50,6 +50,29 @@ describe('Knowledge matrix invariants', () => {
       [value.nodes[0].id, 'UNDERSTANDING', 2],
     ]);
   });
+  it('preserves short-answer slots in the approved matrix snapshot', () => {
+    const configs = [
+      { question_type: 'ESSAY', question_format: 'KNOWLEDGE', count: 2 },
+      {
+        question_type: 'SINGLE_CHOICE',
+        question_format: 'UNDERSTANDING',
+        count: 1,
+      },
+    ] as const;
+    const value = buildMatrix(matrix().nodes, [...configs]);
+    expect(matchesMatrixConfigs(value, [...configs])).toBe(true);
+    const slots = expandPlanItems(freezeMatrix(randomUUID(), 1, value));
+    expect(
+      slots.map(({ question_type, question_format }) => [
+        question_type,
+        question_format,
+      ]),
+    ).toEqual([
+      ['ESSAY', 'KNOWLEDGE'],
+      ['ESSAY', 'KNOWLEDGE'],
+      ['SINGLE_CHOICE', 'UNDERSTANDING'],
+    ]);
+  });
   it('rejects cycles, orphan nodes, duplicate sibling names and excess counts', () => {
     const value = matrix();
     value.nodes[0].parent_id = value.nodes[0].id;

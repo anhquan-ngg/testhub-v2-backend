@@ -5,6 +5,7 @@ export type ExportQuestion = {
   text: string;
   options: { text: string; isCorrect: boolean }[];
   multiple: boolean;
+  correct_answer?: string;
 };
 export type ExportSet = {
   title: string;
@@ -13,6 +14,16 @@ export type ExportSet = {
 };
 
 const LETTERS = ['A', 'B', 'C', 'D'];
+const ANSWER_LINE = '________________________________________';
+
+function answerText(question: ExportQuestion): string {
+  return (
+    question.correct_answer ??
+    question.options
+      .flatMap((option, index) => (option.isCorrect ? [LETTERS[index]] : []))
+      .join(', ')
+  );
+}
 
 /** Escape text for both XML and HTML contexts. */
 export function escapeMarkup(value: string): string {
@@ -49,6 +60,7 @@ export async function buildDocx(set: ExportSet): Promise<Buffer> {
       paragraph(`${question.number}. ${question.text}`, { bold: true }),
     );
     if (question.multiple) body.push(paragraph('(Chọn tất cả đáp án đúng)'));
+    if (!question.options.length) body.push(paragraph(ANSWER_LINE));
     question.options.forEach((option, index) =>
       body.push(paragraph(`${LETTERS[index]}. ${option.text}`)),
     );
@@ -56,15 +68,7 @@ export async function buildDocx(set: ExportSet): Promise<Buffer> {
   if (set.includeAnswers) {
     body.push(paragraph('Đáp án', { bold: true, size: 28 }));
     for (const question of set.questions)
-      body.push(
-        paragraph(
-          `${question.number}. ${question.options
-            .flatMap((option, index) =>
-              option.isCorrect ? [LETTERS[index]] : [],
-            )
-            .join(', ')}`,
-        ),
-      );
+      body.push(paragraph(`${question.number}. ${answerText(question)}`));
   }
   const zip = new JSZip();
   zip.file(
@@ -89,26 +93,26 @@ export function buildHtml(set: ExportSet): string {
       (question) =>
         `<section><h2>${question.number}. ${escapeMarkup(question.text)}</h2>${
           question.multiple ? '<p class="hint">Chọn tất cả đáp án đúng</p>' : ''
-        }<ol type="A">${question.options
-          .map((option) => `<li>${escapeMarkup(option.text)}</li>`)
-          .join('')}</ol></section>`,
+        }${
+          question.options.length
+            ? `<ol type="A">${question.options
+                .map((option) => `<li>${escapeMarkup(option.text)}</li>`)
+                .join('')}</ol>`
+            : `<p>${ANSWER_LINE}</p>`
+        }</section>`,
     )
     .join('');
   const key = set.includeAnswers
     ? `<section class="key"><h2>Đáp án</h2><p>${set.questions
         .map(
           (question) =>
-            `${question.number}. ${question.options
-              .flatMap((option, index) =>
-                option.isCorrect ? [LETTERS[index]] : [],
-              )
-              .join(', ')}`,
+            `${question.number}. ${escapeMarkup(answerText(question))}`,
         )
         .join(' &nbsp; ')}</p></section>`
     : '';
   return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>${escapeMarkup(
     set.title,
-  )}</title><style>body{font-family:Arial,sans-serif;font-size:13px;line-height:1.5;margin:24px}h1{font-size:20px}h2{font-size:14px;margin:16px 0 4px}ol{margin:4px 0 0 20px}section h2,ol li{white-space:pre-wrap}.hint{color:#555;font-style:italic;margin:0}section{break-inside:avoid}</style></head><body><h1>${escapeMarkup(
+  )}</title><style>body{font-family:Arial,sans-serif;font-size:13px;line-height:1.5;margin:24px}h1{font-size:20px}h2{font-size:14px;margin:16px 0 4px}ol{margin:4px 0 0 20px}section h2,ol li,section.key p{white-space:pre-wrap}.hint{color:#555;font-style:italic;margin:0}section{break-inside:avoid}</style></head><body><h1>${escapeMarkup(
     set.title,
   )}</h1>${items}${key}</body></html>`;
 }

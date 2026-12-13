@@ -5,7 +5,10 @@ import {
   QuestionGenerationItemStatus,
   QuestionType,
 } from '@prisma/client';
-import { GENERATION_QUESTION_TYPES } from '../question-generation.contract';
+import {
+  GENERATION_QUESTION_TYPES,
+  MAX_SHORT_ANSWER_LENGTH,
+} from '../question-generation.contract';
 import { QuestionConfigDto } from './create-generation-batch.dto';
 
 /** Accepted command resource, excluding internal queue/execution identifiers. */
@@ -88,17 +91,26 @@ class GeneratedOptionDto {
 
 export class GeneratedQuestionDto {
   @ApiProperty() question_text: string;
-  @ApiProperty({ type: [GeneratedOptionDto], minItems: 4, maxItems: 4 })
+  @ApiProperty({
+    type: [GeneratedOptionDto],
+    maxItems: 4,
+    description: 'Empty for ESSAY; exactly four for choice questions',
+  })
   options: GeneratedOptionDto[];
   @ApiProperty({
     enum: GENERATION_QUESTION_TYPES,
     description:
-      'SINGLE_CHOICE has exactly one correct option; MULTIPLE_CHOICE has two or three',
+      'ESSAY is short fill-in; SINGLE_CHOICE has one correct option; MULTIPLE_CHOICE has two or three',
   })
   question_type: QuestionType;
   @ApiProperty({ enum: QuestionFormat }) question_format: QuestionFormat;
-  @ApiProperty({ type: String, nullable: true, example: null })
-  correct_answer: null;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    maxLength: MAX_SHORT_ANSWER_LENGTH,
+    description: 'One short, single-line answer for ESSAY; null for choices',
+  })
+  correct_answer: string | null;
 }
 
 export class GenerationItemResponseDto {

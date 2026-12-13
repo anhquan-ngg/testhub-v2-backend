@@ -1,7 +1,10 @@
 import { QuestionFormat } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { expandQuestionConfigs } from './question-generation.contract';
+import {
+  expandQuestionConfigs,
+  GENERATION_QUESTION_TYPES,
+} from './question-generation.contract';
 import type { QuestionConfig } from './question-generation.contract';
 
 export const sourceUnitSchema = z
@@ -32,7 +35,7 @@ export const matrixRowSchema = z
   .object({
     id: z.string().uuid(),
     node_id: z.string().uuid(),
-    question_type: z.enum(['SINGLE_CHOICE', 'MULTIPLE_CHOICE']),
+    question_type: z.enum(GENERATION_QUESTION_TYPES),
     objective: z.string().trim().min(1).max(400),
     source_units: unitsSchema,
     counts: z
@@ -173,7 +176,7 @@ export const frozenPlanItemSchema = z
     knowledge_title: z.string().min(1).max(200),
     objective: z.string().min(1).max(400),
     source_units: unitsSchema,
-    question_type: z.enum(['SINGLE_CHOICE', 'MULTIPLE_CHOICE']),
+    question_type: z.enum(GENERATION_QUESTION_TYPES),
     question_format: z.nativeEnum(QuestionFormat),
     count: z.number().int().min(1).max(20),
   })

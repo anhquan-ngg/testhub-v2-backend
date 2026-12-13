@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import {
-  generatedQuestionBaseSchema,
-  generatedQuestionSchema,
+  generatedChoiceQuestionSchema,
+  generatedShortAnswerQuestionSchema,
+  hasValidDraftAnswers,
   aiGenerateResponseSchema,
 } from './question-generation.contract';
 import { retrievedChunkSchema } from '../learning-documents/rag.contract';
@@ -28,20 +29,21 @@ export const provenanceSchema = z
   })
   .strict();
 export type QuestionProvenance = z.infer<typeof provenanceSchema>;
-const groundedQuestionSchema = generatedQuestionBaseSchema
-  .extend({
-    plan_item_id: z.string().max(100).nullable().optional(),
-    citations: z.array(sourceCitationSchema).min(1).max(3),
-  })
-  .strict()
-  .refine((value) => {
-    const { citations, plan_item_id, ...question } = value;
-    void plan_item_id;
-    return (
-      generatedQuestionSchema.safeParse(question).success &&
-      new Set(citations.map((c) => c.chunk.chunk_id)).size === citations.length
-    );
-  });
+const citationFields = {
+  plan_item_id: z.string().max(100).nullable().optional(),
+  citations: z.array(sourceCitationSchema).min(1).max(3),
+};
+const groundedQuestionSchema = z
+  .discriminatedUnion('question_type', [
+    generatedChoiceQuestionSchema.extend(citationFields),
+    generatedShortAnswerQuestionSchema.extend(citationFields),
+  ])
+  .refine(
+    (question) =>
+      hasValidDraftAnswers(question) &&
+      new Set(question.citations.map((c) => c.chunk.chunk_id)).size ===
+        question.citations.length,
+  );
 export const groundedResponseSchema = z
   .object({
     contract_version: z.literal('rag-generation.v1'),

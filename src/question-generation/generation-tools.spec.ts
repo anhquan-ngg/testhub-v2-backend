@@ -28,6 +28,12 @@ const question = (
     isCorrect,
   })),
 });
+const shortAnswer = {
+  ...question('Write the missing inequality.'),
+  question_type: 'ESSAY',
+  options: [],
+  correct_answer: 'n < 4',
+};
 const set: ExportSet = {
   title: 'Chuẩn hóa <CSDL> & "dạng chuẩn"',
   includeAnswers: true,
@@ -88,7 +94,9 @@ describe('export rendering', () => {
       options: [{ text: 'Line one\n  <option>', isCorrect: true }],
     };
     const html = buildHtml({ ...set, questions: [question] });
-    expect(html).toContain('section h2,ol li{white-space:pre-wrap}');
+    expect(html).toContain(
+      'section h2,ol li,section.key p{white-space:pre-wrap}',
+    );
     expect(html).toContain('<h2>1. Read:\n  &lt;stem&gt;</h2>');
     expect(html).toContain('<li>Line one\n  &lt;option&gt;</li>');
   });
@@ -314,6 +322,68 @@ describe('GenerationToolsService', () => {
     });
   });
 
+  it.each([false, true])(
+    'gates short answers in public views and Word exports (include_answers=%s)',
+    async (includeAnswers) => {
+      const { instance, prisma } = service();
+      prisma.questionGenerationShare.findFirst.mockResolvedValue({
+        include_answers: includeAnswers,
+        expires_at: new Date(),
+        batch: { topic: { name: 'Math' }, items: [{ data: shortAnswer }] },
+      });
+      const token = 'a'.repeat(43);
+      const view = await instance.publicSet(token);
+      expect(view.questions).toEqual([
+        {
+          number: 1,
+          text: shortAnswer.question_text,
+          multiple: false,
+          options: [],
+          ...(includeAnswers
+            ? { correct_answer: shortAnswer.correct_answer }
+            : {}),
+        },
+      ]);
+      const file = await instance.publicExport(token, 'docx');
+      const zip = await JSZip.loadAsync(file.body);
+      const xml = await zip.file('word/document.xml')?.async('string');
+      expect(xml).toContain('________________');
+      expect(xml?.includes('n &lt; 4')).toBe(includeAnswers);
+    },
+  );
+
+  it('renders a blank for short answers and escapes the optional PDF answer key', () => {
+    const questions = [
+      {
+        number: 1,
+        text: shortAnswer.question_text,
+        multiple: false,
+        options: [],
+        correct_answer: shortAnswer.correct_answer,
+      },
+    ];
+    const without = buildHtml({ ...set, questions, includeAnswers: false });
+    expect(without).toContain('________________');
+    expect(without).not.toContain('n &lt; 4');
+    expect(buildHtml({ ...set, questions })).toContain('n &lt; 4');
+  });
+
+  it('preserves consecutive spaces only in the printable answer key', () => {
+    const questions = [
+      {
+        number: 1,
+        text: 'Điền vào chỗ trống',
+        multiple: false,
+        options: [],
+        correct_answer: 'x  <  y',
+      },
+    ];
+    const html = buildHtml({ ...set, questions });
+    expect(html).toContain('<p>1. x  &lt;  y</p>');
+    expect(html).toContain('section.key p{white-space:pre-wrap}');
+    expect(html).not.toMatch(/(?:^|[,}])\s*p\{white-space:pre-wrap\}/);
+  });
+
   it('refuses to export without drafts or with an unknown format', async () => {
     const { instance, prisma } = service();
     prisma.questionGenerationBatch.findFirst.mockResolvedValue({
@@ -338,6 +408,20 @@ describe('GenerationToolsService', () => {
         generation_options: { output_language: 'vi', reading_level: 'BASIC' },
       },
       ...overrides,
+    });
+
+    it('does not call AI rewrite for an ESSAY draft', async () => {
+      const { instance, prisma, rag } = service();
+      prisma.questionGenerationItem.findFirst.mockResolvedValue(
+        row({ data: shortAnswer }),
+      );
+      await expect(
+        instance.revise(actor as never, 'b', 'i', {
+          revision: 3,
+          action: 'EASIER',
+        }),
+      ).rejects.toThrow('AI rewrite only supports choice questions');
+      expect(rag.revise).not.toHaveBeenCalled();
     });
 
     it('saves the AI rewrite as an ordinary edit at the same revision', async () => {
