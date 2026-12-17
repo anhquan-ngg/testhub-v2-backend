@@ -25,6 +25,7 @@ import { QueryExamDto } from './dto/query-exam.dto';
 import { AddExamQuestionDto } from './dto/add-exam-question.dto';
 import { CheckDistributionDeltaDto } from './dto/check-distribution-delta.dto';
 import { JwtGuard } from '../auth/guards/jwt.guard';
+import { RequireExamOwner } from '../common/guards/exam-owner.guard';
 
 @ApiTags('Exams')
 @ApiBearerAuth()
@@ -67,12 +68,14 @@ export class ExamsController {
   }
 
   @Patch(':id')
+  @RequireExamOwner({ resource: 'exam', param: 'id' })
   @ApiOperation({ summary: 'Update an exam' })
   update(@Param('id') id: string, @Body() dto: UpdateExamDto) {
     return this.examsService.update(id, dto);
   }
 
   @Delete(':id')
+  @RequireExamOwner({ resource: 'exam', param: 'id' })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Soft-delete an exam' })
   remove(@Param('id') id: string) {
@@ -82,6 +85,7 @@ export class ExamsController {
   // ── Question management ────────────────────────────────────────────────────
 
   @Post(':id/questions')
+  @RequireExamOwner({ resource: 'exam', param: 'id' })
   @ApiOperation({ summary: 'Add a question to the exam' })
   @ApiResponse({ status: 409, description: 'Question already in exam.' })
   addQuestion(@Param('id') id: string, @Body() dto: AddExamQuestionDto) {
@@ -89,6 +93,7 @@ export class ExamsController {
   }
 
   @Delete(':id/questions/:questionId')
+  @RequireExamOwner({ resource: 'exam', param: 'id' })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Remove a question from the exam' })
   @ApiResponse({ status: 404, description: 'Question not found in exam.' })

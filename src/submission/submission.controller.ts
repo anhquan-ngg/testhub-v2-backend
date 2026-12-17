@@ -33,6 +33,7 @@ import { Request } from 'express';
 import { StudentSessionInterceptor } from '@/auth/student-session.interceptor';
 import { Roles } from '@/common/decorators/roles.decorator';
 import { RolesGuard } from '@/common/guards/roles.guard';
+import { RequireExamOwner } from '@/common/guards/exam-owner.guard';
 import { UserRole } from '@prisma/client';
 
 interface AuthenticatedRequest extends Request {
@@ -91,7 +92,11 @@ export class SubmissionController {
   }
 
   @Patch(':id')
-  @Roles(UserRole.ADMIN, UserRole.LECTURER)
+  @RequireExamOwner({
+    resource: 'submission',
+    param: 'id',
+    destination: 'exam_id',
+  })
   @ApiOperation({ summary: 'Update a submission' })
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -101,7 +106,7 @@ export class SubmissionController {
   }
 
   @Delete(':id')
-  @Roles(UserRole.ADMIN, UserRole.LECTURER)
+  @RequireExamOwner({ resource: 'submission', param: 'id' })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Soft-delete a submission' })
   remove(@Param('id', new ParseUUIDPipe()) id: string) {
