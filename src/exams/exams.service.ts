@@ -11,7 +11,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, UserRole } from '@prisma/client';
 import { ExamsRepository } from './exams.repository';
 import { CreateExamDto } from './dto/create-exam.dto';
 import { UpdateExamDto } from './dto/update-exam.dto';
@@ -142,6 +142,14 @@ export class ExamsService {
       throw new NotFoundException(`Exam with id "${id}" not found`);
     }
     return exam;
+  }
+
+  async findForViewer(id: string, viewer?: { id?: string; role?: string }) {
+    const exam = await this.findOne(id);
+    const canReadQuestions =
+      viewer?.role === UserRole.ADMIN ||
+      (viewer?.role === UserRole.LECTURER && viewer.id === exam.lecturer_id);
+    return canReadQuestions ? exam : { ...exam, questions: [] };
   }
 
   async update(id: string, dto: UpdateExamDto) {

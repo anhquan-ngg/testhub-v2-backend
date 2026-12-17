@@ -11,6 +11,7 @@ import type { Response, Request } from 'express-serve-static-core';
 import { PdfService } from './pdf.service';
 import { ExamReportService } from './exam-report.service';
 import { JwtGuard } from '@/auth/guards/jwt.guard';
+import { RequireExamOwner } from '@/common/guards/exam-owner.guard';
 
 import { SubmissionService } from './submission.service';
 
@@ -51,8 +52,7 @@ export class PdfController {
       );
     }
 
-    // Students only see the per-question breakdown for practice exams,
-    // matching the web result page.
+    // The renderer also checks that a student's practice attempt is completed.
     const pdfBuffer = await this.pdfService.generateSubmissionPdf(id, {
       showQuestions: isStaff || access.practice,
       staffView: isStaff,
@@ -68,20 +68,11 @@ export class PdfController {
   }
 
   @Get('exam/:examId/report-pdf')
+  @RequireExamOwner({ resource: 'exam', param: 'examId' })
   async downloadExamReport(
     @Param('examId') examId: string,
-    @Req() req: Request,
     @Res() res: Response,
   ) {
-    const user = (req as any).user;
-
-    // Only ADMIN and LECTURER can download PDFs
-    if (user.role !== 'ADMIN' && user.role !== 'LECTURER') {
-      throw new ForbiddenException(
-        'Only admins and lecturers can download PDFs',
-      );
-    }
-
     const pdfBuffer =
       await this.examReportService.generateExamReportPdf(examId);
 

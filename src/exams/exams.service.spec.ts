@@ -41,6 +41,28 @@ function build(
 
 const base = { mode: 'BY_TYPE', topic_id: 't', distribution: typeRows };
 
+describe('ExamsService exam detail visibility', () => {
+  it('preserves pre-start exam metadata without revealing bank questions to students', async () => {
+    const questions = [
+      { question: { options: '[{"text":"A","isCorrect":true}]' } },
+    ];
+    const { service } = build({
+      title: 'Exam',
+      lecturer_id: 'owner',
+      questions,
+    });
+    expect(
+      await service.findForViewer('exam', { id: 'student', role: 'STUDENT' }),
+    ).toMatchObject({ title: 'Exam', questions: [] });
+    expect(
+      await service.findForViewer('exam', { id: 'other', role: 'LECTURER' }),
+    ).toMatchObject({ questions: [] });
+    expect(
+      await service.findForViewer('exam', { id: 'owner', role: 'LECTURER' }),
+    ).toMatchObject({ questions });
+  });
+});
+
 describe('ExamsService distribution_delta', () => {
   it('rejects a positive delta for modes without distribution', async () => {
     const { service } = build();

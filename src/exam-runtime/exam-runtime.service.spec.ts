@@ -651,6 +651,101 @@ describe('ExamRuntimeService', () => {
     /* eslint-enable @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment */
   });
 
+  describe('student exam responses', () => {
+    const single =
+      '[{"text":"first","isCorrect":true,"internal":1},{"text":"second","isCorrect":false}]';
+    const multiple =
+      '[{"text":"third","isCorrect":false},{"text":"fourth","isCorrect":true},{"text":"fifth","isCorrect":true}]';
+    const savedChoice =
+      '[{"text":"first","isCorrect":false},{"text":"second","isCorrect":true}]';
+
+    it.each(['start', 'resume'] as const)(
+      'returns display-only choices on %s and preserves saved selections',
+      async (operation) => {
+        const now = Date.now();
+        const exam = {
+          id: 'exam-1',
+          title: 'Sample Exam',
+          duration: 30,
+          exam_start_time: new Date(now - 1_000),
+          exam_end_time: new Date(now + 900_000),
+          practice: true,
+          mode: ExamMode.MANUAL,
+          is_public: true,
+        };
+        const choice = (options: string, type: QuestionType) => ({
+          id: type,
+          question_text: 'Example question',
+          options,
+          question_type: type,
+          question_format: QuestionFormat.KNOWLEDGE,
+          correct_answer: 'server-only value',
+          files: [],
+        });
+        const active = { id: 'submission-1' };
+        const resume = operation === 'resume';
+        Object.assign(prismaService, {
+          exam: { findFirst: jest.fn().mockResolvedValue(exam) },
+          examSession: {
+            upsert: jest.fn(),
+            count: jest.fn().mockResolvedValue(1),
+          },
+          submission: {
+            findFirst: jest.fn().mockResolvedValue(resume ? active : null),
+            create: jest.fn().mockResolvedValue(active),
+            findUnique: jest.fn().mockResolvedValue({
+              ...active,
+              exam,
+              questions: [
+                {
+                  options: resume ? savedChoice : null,
+                  score: 0,
+                  is_correct: false,
+                  question: choice(single, QuestionType.SINGLE_CHOICE),
+                },
+                { question: choice(multiple, QuestionType.MULTIPLE_CHOICE) },
+                {
+                  question: choice(
+                    '{"text":"bad shape","isCorrect":true}',
+                    QuestionType.SINGLE_CHOICE,
+                  ),
+                },
+              ],
+            }),
+          },
+        });
+        jest.spyOn(service, 'emitActiveCount').mockResolvedValue(undefined);
+        const internals = service as unknown as {
+          ensureSubmissionQuestions: () => Promise<void>;
+          queue: { scheduleAutoSubmit?: jest.Mock };
+        };
+        jest
+          .spyOn(internals, 'ensureSubmissionQuestions')
+          .mockResolvedValue(undefined);
+        internals.queue.scheduleAutoSubmit = jest.fn();
+        const result = resume
+          ? await service.getSession(exam.id, 'student-1')
+          : await service.startExam(exam.id, 'student-1');
+        if (!('questions' in result.data))
+          throw new Error('Expected exam questions');
+        expect(result.data.questions).toMatchObject([
+          {
+            options: '[{"text":"first"},{"text":"second"}]',
+            answered: resume,
+            submitted_options: resume ? savedChoice : null,
+          },
+          { options: '[{"text":"third"},{"text":"fourth"},{"text":"fifth"}]' },
+          { options: null },
+        ]);
+        for (const question of result.data.questions) {
+          expect(question).not.toHaveProperty('correct_answer');
+          expect(question).not.toHaveProperty('is_correct');
+          expect(question).not.toHaveProperty('score');
+        }
+      },
+    );
+  });
+
   describe('formatSubmissionExam', () => {
     it('should expose submitted answer/options without leaking score or is_correct', async () => {
       (prismaService as any).submission = {

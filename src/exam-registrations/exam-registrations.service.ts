@@ -32,7 +32,10 @@ export class ExamRegistrationsService {
     }
 
     if (existing?.is_deleted) {
-      return this.examRegistrationsRepository.restore(existing.id, dto.status);
+      return this.examRegistrationsRepository.restore(
+        { id: existing.id, exam_id: dto.exam_id, student_id: studentId },
+        dto.status,
+      );
     }
 
     return this.examRegistrationsRepository.create({
@@ -55,8 +58,15 @@ export class ExamRegistrationsService {
     return registration;
   }
 
-  async update(id: string, dto: UpdateExamRegistrationDto) {
+  async update(
+    id: string,
+    dto: UpdateExamRegistrationDto,
+    authorizedExamId: string,
+  ) {
     const existing = await this.findOne(id);
+    if (existing.exam_id !== authorizedExamId) {
+      throw new NotFoundException('Exam registration not found');
+    }
     const examId = dto.exam_id ?? existing.exam_id;
     const studentId = dto.student_email
       ? await this.resolveStudentId(dto)
@@ -79,22 +89,27 @@ export class ExamRegistrationsService {
         }
 
         return this.examRegistrationsRepository.replaceWithRestoredRegistration(
-          id,
-          duplicate.id,
-          dto.status,
+          {
+            currentId: id,
+            deletedRegistrationId: duplicate.id,
+            currentExamId: authorizedExamId,
+            destinationExamId: examId,
+            studentId,
+            status: dto.status,
+          },
         );
       }
     }
 
-    return this.examRegistrationsRepository.update(id, {
-      ...dto,
-      student_id: studentId,
-    });
+    return this.examRegistrationsRepository.update(
+      id,
+      { ...dto, student_id: studentId },
+      authorizedExamId,
+    );
   }
 
-  async remove(id: string) {
-    await this.findOne(id);
-    await this.examRegistrationsRepository.softDelete(id);
+  async remove(id: string, authorizedExamId: string) {
+    await this.examRegistrationsRepository.softDelete(id, authorizedExamId);
     return { message: 'Exam registration deleted successfully' };
   }
 

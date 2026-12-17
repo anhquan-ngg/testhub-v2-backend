@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { StartExamDto } from './dto/start-exam.dto';
 import { PrismaService } from '@/prisma/prisma.service';
-import { SubmissionRating, SubmissionStatus } from '@prisma/client';
+import { SubmissionStatus, UserRole } from '@prisma/client';
 import { SubmitQuestionDto } from './dto/submit-question.dto';
 import { SubmitExamDto } from './dto/submit-exam.dto';
 import { CreateSubmissionDto } from './dto/create-submission.dto';
@@ -60,11 +60,32 @@ export class SubmissionService {
     return submission;
   }
 
-  async update(id: string, dto: UpdateSubmissionDto) {
+  async findForViewer(id: string, viewer: { id: string; role: UserRole }) {
+    const submission = await this.findOne(id);
+    if (
+      viewer.role === UserRole.ADMIN ||
+      (viewer.role === UserRole.LECTURER &&
+        viewer.id === submission.exam.lecturer_id)
+    ) {
+      return submission;
+    }
+    if (
+      viewer.role !== UserRole.STUDENT ||
+      viewer.id !== submission.student_id
+    ) {
+      throw new NotFoundException('Submission not found');
+    }
+    return submission.exam.practice &&
+      submission.status === SubmissionStatus.COMPLETED
+      ? submission
+      : { ...submission, questions: [] };
+  }
+
+  async update(id: string, dto: UpdateSubmissionDto, authorizedExamId: string) {
     return this.prisma.inTransaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM submissions WHERE id = ${id}::uuid FOR UPDATE`;
       const submission = await tx.submission.findFirst({
-        where: { id, is_deleted: false },
+        where: { id, exam_id: authorizedExamId, is_deleted: false },
       });
       if (!submission) throw new NotFoundException('Submission not found');
       if (
@@ -83,10 +104,18 @@ export class SubmissionService {
     });
   }
 
-  async remove(id: string) {
-    await this.findOne(id);
-    await this.submissionRepository.softDelete(id);
-    return { message: 'Submission deleted successfully' };
+  async remove(id: string, authorizedExamId: string) {
+    return this.prisma.inTransaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM submissions WHERE id = ${id}::uuid FOR UPDATE`;
+      const submission = await tx.submission.findFirst({
+        where: { id, exam_id: authorizedExamId, is_deleted: false },
+        select: { id: true },
+      });
+      if (!submission) throw new NotFoundException('Submission not found');
+
+      await this.submissionRepository.softDelete(id, authorizedExamId, tx);
+      return { message: 'Submission deleted successfully' };
+    });
   }
 
   async startExam(startExamDto: StartExamDto) {
