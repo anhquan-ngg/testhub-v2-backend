@@ -26,6 +26,7 @@ import { AddExamQuestionDto } from './dto/add-exam-question.dto';
 import { CheckDistributionDeltaDto } from './dto/check-distribution-delta.dto';
 import { JwtGuard } from '../auth/guards/jwt.guard';
 import { RequireExamOwner } from '../common/guards/exam-owner.guard';
+import type { Request } from 'express';
 
 @ApiTags('Exams')
 @ApiBearerAuth()
@@ -63,8 +64,8 @@ export class ExamsController {
     summary: 'Get an exam by ID (includes questions, topic, lecturer)',
   })
   @ApiResponse({ status: 404, description: 'Exam not found.' })
-  findOne(@Param('id') id: string) {
-    return this.examsService.findOne(id);
+  findOne(@Param('id') id: string, @Req() req: Request) {
+    return this.examsService.findForViewer(id, req.user);
   }
 
   @Patch(':id')

@@ -120,6 +120,31 @@ export type ExamQuestionRow = {
   files: QuestionFileRow[];
 };
 
+function studentChoiceOptions(options: string | null): string | null {
+  if (options === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(options);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+
+  const choices: { text: string }[] = [];
+  for (const option of parsed as unknown[]) {
+    if (
+      typeof option !== 'object' ||
+      option === null ||
+      !('text' in option) ||
+      typeof option.text !== 'string'
+    ) {
+      return null;
+    }
+    choices.push({ text: option.text });
+  }
+  return JSON.stringify(choices);
+}
+
 @Injectable()
 export class ExamRuntimeService implements OnModuleInit {
   private readonly logger = new Logger(ExamRuntimeService.name);
@@ -1345,12 +1370,18 @@ export class ExamRuntimeService implements OnModuleInit {
       mode: exam.mode,
       is_public: exam.is_public,
       questions: submission.questions.map((item) => ({
-        ...item.question,
-        files:
-          (item.question as any).files?.map((qf: any) => ({
-            ...qf.file,
-            order: qf.order,
-          })) ?? [],
+        id: item.question.id,
+        question_text: item.question.question_text,
+        question_type: item.question.question_type,
+        question_format: item.question.question_format,
+        options: studentChoiceOptions(item.question.options),
+        files: item.question.files.map(({ file, order }) => ({
+          id: file.id,
+          url: file.url,
+          name: file.name,
+          type: file.type,
+          order,
+        })),
         submitted_answer: item.answer ?? null,
         submitted_options: item.options ?? null,
         answered: item.answer != null || item.options != null,

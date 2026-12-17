@@ -10,7 +10,10 @@ import {
 import { NotificationService } from './notification.service';
 import { NotificationGateway } from './notification.gateway';
 import { JwtGuard } from '@/auth/guards/jwt.guard';
-import { RequireExamOwner } from '@/common/guards/exam-owner.guard';
+import {
+  AuthorizedExamId,
+  RequireExamOwner,
+} from '@/common/guards/exam-owner.guard';
 import { ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 
 @Controller('notification')
@@ -116,7 +119,10 @@ export class NotificationController {
   @Post('/exam/approve-registration')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Lecturer approves exam registration' })
-  async approveRegistration(@Body() body: { registrationId: string }) {
+  async approveRegistration(
+    @Body() body: { registrationId: string },
+    @AuthorizedExamId() authorizedExamId: string,
+  ) {
     const { registrationId } = body;
 
     // Update registration status
@@ -124,6 +130,7 @@ export class NotificationController {
       await this.notificationService.updateExamRegistrationStatus(
         registrationId,
         'APPROVED',
+        authorizedExamId,
       );
 
     const studentId = registration.student.id;
@@ -194,14 +201,10 @@ export class NotificationController {
       });
 
       // Emit exam event to student for real-time UI update
-      this.notificationGateway.emitExamEvent(
-        student.id,
-        'exam:student_added',
-        {
-          examId: exam.id,
-          examTitle: exam.title,
-        },
-      );
+      this.notificationGateway.emitExamEvent(student.id, 'exam:student_added', {
+        examId: exam.id,
+        examTitle: exam.title,
+      });
 
       // Push admin dashboard update
       const metrics = await this.notificationService.getDashboardMetrics();

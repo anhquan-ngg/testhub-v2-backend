@@ -33,13 +33,17 @@ import { Request } from 'express';
 import { StudentSessionInterceptor } from '@/auth/student-session.interceptor';
 import { Roles } from '@/common/decorators/roles.decorator';
 import { RolesGuard } from '@/common/guards/roles.guard';
-import { RequireExamOwner } from '@/common/guards/exam-owner.guard';
+import {
+  AuthorizedExamId,
+  RequireExamOwner,
+} from '@/common/guards/exam-owner.guard';
 import { UserRole } from '@prisma/client';
 
 interface AuthenticatedRequest extends Request {
   user: {
     id: string;
-    [key: string]: any;
+    role: UserRole;
+    [key: string]: unknown;
   };
 }
 
@@ -87,8 +91,11 @@ export class SubmissionController {
   @Get(':id')
   @ApiOperation({ summary: 'Get a submission by ID' })
   @ApiResponse({ status: 404, description: 'Submission not found.' })
-  findOne(@Param('id', new ParseUUIDPipe()) id: string) {
-    return this.submissionService.findOne(id);
+  findOne(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.submissionService.findForViewer(id, req.user);
   }
 
   @Patch(':id')
@@ -101,16 +108,20 @@ export class SubmissionController {
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateSubmissionDto,
+    @AuthorizedExamId() authorizedExamId: string,
   ) {
-    return this.submissionService.update(id, dto);
+    return this.submissionService.update(id, dto, authorizedExamId);
   }
 
   @Delete(':id')
   @RequireExamOwner({ resource: 'submission', param: 'id' })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Soft-delete a submission' })
-  remove(@Param('id', new ParseUUIDPipe()) id: string) {
-    return this.submissionService.remove(id);
+  remove(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @AuthorizedExamId() authorizedExamId: string,
+  ) {
+    return this.submissionService.remove(id, authorizedExamId);
   }
 
   @HttpCode(HttpStatus.OK)

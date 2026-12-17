@@ -19,7 +19,10 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { JwtGuard } from '../auth/guards/jwt.guard';
-import { RequireExamOwner } from '../common/guards/exam-owner.guard';
+import {
+  AuthorizedExamId,
+  RequireExamOwner,
+} from '../common/guards/exam-owner.guard';
 import { CreateExamRegistrationDto } from './dto/create-exam-registration.dto';
 import { QueryExamRegistrationDto } from './dto/query-exam-registration.dto';
 import { UpdateExamRegistrationDto } from './dto/update-exam-registration.dto';
@@ -72,15 +75,19 @@ export class ExamRegistrationsController {
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateExamRegistrationDto,
+    @AuthorizedExamId() authorizedExamId: string,
   ) {
-    return this.examRegistrationsService.update(id, dto);
+    return this.examRegistrationsService.update(id, dto, authorizedExamId);
   }
 
   @Delete(':id')
   @RequireExamOwner({ resource: 'registration', param: 'id' })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Soft-delete an exam registration' })
-  remove(@Param('id', new ParseUUIDPipe()) id: string) {
-    return this.examRegistrationsService.remove(id);
+  remove(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @AuthorizedExamId() authorizedExamId: string,
+  ) {
+    return this.examRegistrationsService.remove(id, authorizedExamId);
   }
 }

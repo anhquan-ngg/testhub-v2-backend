@@ -18,6 +18,8 @@ import { NotificationController } from '../../notification/notification.controll
 import { NotificationGateway } from '../../notification/notification.gateway';
 import { NotificationService } from '../../notification/notification.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { QuestionsController } from '../../questions/questions.controller';
+import { QuestionsService } from '../../questions/questions.service';
 import { ExamReportService } from '../../submission/exam-report.service';
 import { PdfController } from '../../submission/pdf.controller';
 import { PdfService } from '../../submission/pdf.service';
@@ -81,11 +83,13 @@ describe('Exam-scoped HTTP authorization', () => {
         ExamRegistrationsController,
         SubmissionController,
         PdfController,
+        QuestionsController,
         NotificationController,
       ],
       providers: [
         { provide: PrismaService, useValue: { current: db } },
         { provide: ExamsService, useValue: exams },
+        { provide: QuestionsService, useValue: { findAll: () => [] } },
         { provide: ExamRegistrationsService, useValue: registrations },
         { provide: SubmissionService, useValue: submissions },
         { provide: AuthSessionService, useValue: {} },
@@ -235,9 +239,53 @@ describe('Exam-scoped HTTP authorization', () => {
       expect(update).toHaveBeenCalledWith(
         recordId,
         expect.objectContaining({ exam_id: otherExamId }),
+        examId,
       );
     },
   );
+
+  it('passes the guard-verified source exam to protected mutations', async () => {
+    await api
+      .patch(`/exam-registrations/${recordId}`)
+      .set('x-test-actor', 'owner')
+      .send({ status: 'APPROVED' })
+      .expect(200);
+    expect(registrations.update).toHaveBeenCalledWith(
+      recordId,
+      { status: 'APPROVED' },
+      examId,
+    );
+
+    await api
+      .delete(`/exam-registrations/${recordId}`)
+      .set('x-test-actor', 'owner')
+      .expect(200);
+    expect(registrations.remove).toHaveBeenCalledWith(recordId, examId);
+
+    await api
+      .patch(`/submission/${recordId}`)
+      .set('x-test-actor', 'owner')
+      .send({})
+      .expect(200);
+    expect(submissions.update).toHaveBeenCalledWith(recordId, {}, examId);
+
+    await api
+      .delete(`/submission/${recordId}`)
+      .set('x-test-actor', 'owner')
+      .expect(200);
+    expect(submissions.remove).toHaveBeenCalledWith(recordId, examId);
+
+    await api
+      .post('/notification/exam/approve-registration')
+      .set('x-test-actor', 'owner')
+      .send({ registrationId: recordId })
+      .expect(201);
+    expect(notifications.updateExamRegistrationStatus).toHaveBeenCalledWith(
+      recordId,
+      'APPROVED',
+      examId,
+    );
+  });
 
   it('returns 404 when the submission or its exam is unavailable', async () => {
     db.submission.findFirst.mockResolvedValue(null);
@@ -260,6 +308,11 @@ describe('Exam-scoped HTTP authorization', () => {
       .send({})
       .expect(400);
     expect(db.exam.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('keeps the authoring question bank available to staff, not students', async () => {
+    await api.get('/questions').set('x-test-actor', 'student').expect(403);
+    await api.get('/questions').set('x-test-actor', 'owner').expect(200);
   });
 
   it('keeps the student self-registration flow accessible', async () => {

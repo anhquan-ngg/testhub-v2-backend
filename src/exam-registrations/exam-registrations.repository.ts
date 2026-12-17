@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import {
   Prisma,
   RegistrationStatus,
@@ -43,32 +43,76 @@ export class ExamRegistrationsRepository {
     });
   }
 
-  async restore(id: string, status?: RegistrationStatus) {
-    return this.prisma.examRegistration.update({
-      where: { id },
-      data: {
-        is_deleted: false,
-        deleted_at: null,
-        status: status ?? RegistrationStatus.PENDING,
-      },
-      include: this.include,
-    });
-  }
-
-  async replaceWithRestoredRegistration(
-    currentId: string,
-    deletedRegistrationId: string,
+  async restore(
+    where: { id: string; exam_id: string; student_id: string },
     status?: RegistrationStatus,
   ) {
-    const [, restoredRegistration] = await this.prisma.$transaction([
-      this.prisma.examRegistration.update({
+    const [restored] =
+      await this.prisma.current.examRegistration.updateManyAndReturn({
+        where: { ...where, is_deleted: true },
+        data: {
+          is_deleted: false,
+          deleted_at: null,
+          status: status ?? RegistrationStatus.PENDING,
+        },
+        include: this.include,
+      });
+    if (!restored) throw new NotFoundException('Exam registration not found');
+    return restored;
+  }
+
+  async replaceWithRestoredRegistration({
+    currentId,
+    deletedRegistrationId,
+    currentExamId,
+    destinationExamId,
+    studentId,
+    status,
+  }: {
+    currentId: string;
+    deletedRegistrationId: string;
+    currentExamId: string;
+    destinationExamId: string;
+    studentId: string;
+    status?: RegistrationStatus;
+  }) {
+    return this.prisma.inTransaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM exam_registrations
+        WHERE id IN (${currentId}::uuid, ${deletedRegistrationId}::uuid)
+        ORDER BY id
+        FOR UPDATE
+      `;
+
+      const current = await tx.examRegistration.findFirst({
+        where: {
+          id: currentId,
+          exam_id: currentExamId,
+          is_deleted: false,
+        },
+        select: { id: true },
+      });
+      const deleted = await tx.examRegistration.findFirst({
+        where: {
+          id: deletedRegistrationId,
+          exam_id: destinationExamId,
+          student_id: studentId,
+          is_deleted: true,
+        },
+        select: { id: true },
+      });
+      if (!current || !deleted) {
+        throw new NotFoundException('Exam registration changed during update');
+      }
+
+      await tx.examRegistration.update({
         where: { id: currentId },
         data: {
           is_deleted: true,
           deleted_at: new Date(),
         },
-      }),
-      this.prisma.examRegistration.update({
+      });
+      return tx.examRegistration.update({
         where: { id: deletedRegistrationId },
         data: {
           is_deleted: false,
@@ -76,10 +120,8 @@ export class ExamRegistrationsRepository {
           status: status ?? RegistrationStatus.PENDING,
         },
         include: this.include,
-      }),
-    ]);
-
-    return restoredRegistration;
+      });
+    });
   }
 
   async findMany(query: QueryExamRegistrationDto) {
@@ -155,26 +197,36 @@ export class ExamRegistrationsRepository {
     });
   }
 
-  async update(id: string, dto: UpdateExamRegistrationDto) {
-    return this.prisma.examRegistration.update({
-      where: { id },
-      data: {
-        ...(dto.exam_id && { exam_id: dto.exam_id }),
-        ...(dto.student_id && { student_id: dto.student_id }),
-        ...(dto.status && { status: dto.status }),
-      },
-      include: this.include,
-    });
+  async update(
+    id: string,
+    dto: UpdateExamRegistrationDto,
+    authorizedExamId: string,
+  ) {
+    const [registration] =
+      await this.prisma.current.examRegistration.updateManyAndReturn({
+        where: { id, exam_id: authorizedExamId, is_deleted: false },
+        data: {
+          ...(dto.exam_id && { exam_id: dto.exam_id }),
+          ...(dto.student_id && { student_id: dto.student_id }),
+          ...(dto.status && { status: dto.status }),
+        },
+        include: this.include,
+      });
+    if (!registration)
+      throw new NotFoundException('Exam registration not found');
+    return registration;
   }
 
-  async softDelete(id: string) {
-    return this.prisma.examRegistration.update({
-      where: { id },
+  async softDelete(id: string, authorizedExamId: string) {
+    const result = await this.prisma.current.examRegistration.updateMany({
+      where: { id, exam_id: authorizedExamId, is_deleted: false },
       data: {
         is_deleted: true,
         deleted_at: new Date(),
       },
-      include: this.include,
     });
+    if (result.count === 0) {
+      throw new NotFoundException('Exam registration not found');
+    }
   }
 }

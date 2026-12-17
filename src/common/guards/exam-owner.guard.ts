@@ -2,6 +2,7 @@ import {
   applyDecorators,
   BadRequestException,
   CanActivate,
+  createParamDecorator,
   ExecutionContext,
   ForbiddenException,
   Injectable,
@@ -23,6 +24,7 @@ type ExamOwnerRequest = {
   user?: { id?: string; role?: string };
   params: Record<string, unknown>;
   body?: Record<string, unknown>;
+  authorizedExamId?: string;
 };
 
 const ExamOwnerTarget = Reflector.createDecorator<Target>();
@@ -36,9 +38,8 @@ export class ExamOwnerGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const target = this.reflector.get(ExamOwnerTarget, context.getHandler());
-    const { user, params, body } = context
-      .switchToHttp()
-      .getRequest<ExamOwnerRequest>();
+    const request = context.switchToHttp().getRequest<ExamOwnerRequest>();
+    const { user, params, body } = request;
     if (!user?.id) throw new UnauthorizedException();
     if (
       !target ||
@@ -96,6 +97,7 @@ export class ExamOwnerGuard implements CanActivate {
         }
       }
     }
+    request.authorizedExamId = exam.id;
     return true;
   }
 
@@ -107,6 +109,16 @@ export class ExamOwnerGuard implements CanActivate {
     return value;
   }
 }
+
+export const AuthorizedExamId = createParamDecorator(
+  (_data: unknown, context: ExecutionContext): string => {
+    const examId = context
+      .switchToHttp()
+      .getRequest<ExamOwnerRequest>().authorizedExamId;
+    if (!examId) throw new ForbiddenException();
+    return examId;
+  },
+);
 
 /** Requires an authenticated administrator or the lecturer responsible for the exam. */
 export function RequireExamOwner(target: Target) {

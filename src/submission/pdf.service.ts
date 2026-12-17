@@ -7,7 +7,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { FileType, Prisma } from '@prisma/client';
+import { FileType, Prisma, SubmissionStatus } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { S3Service } from '@/s3/s3.service';
 import { isAllowedPrintRequest } from '@/exam-print/exam-print.network';
@@ -25,7 +25,7 @@ import {
 } from './submission-pdf.template';
 
 export type SubmissionPdfOptions = {
-  /** Render the per-question breakdown (staff, or practice exams). */
+  /** Request the per-question breakdown for staff or completed practice attempts. */
   showQuestions: boolean;
   /** Use staff wording ("Câu trả lời của thí sinh") instead of "Câu trả lời của bạn". */
   staffView: boolean;
@@ -205,7 +205,12 @@ export class PdfService {
     const scorePerQuestion =
       totalQuestions <= 0 ? 0 : Number((10 / totalQuestions).toFixed(2));
 
-    const questions: SubmissionPdfQuestion[] = showQuestions
+    const questionsVisible =
+      showQuestions &&
+      (staffView ||
+        (submission.exam.practice &&
+          submission.status === SubmissionStatus.COMPLETED));
+    const questions: SubmissionPdfQuestion[] = questionsVisible
       ? await Promise.all(
           submission.questions.map(async (sq, index) => {
             const correctOptions = parseOptions(sq.question.options);
@@ -251,7 +256,7 @@ export class PdfService {
       status: formatStatus(submission.status),
       totalQuestions,
       staffView,
-      showQuestions,
+      showQuestions: questionsVisible,
       student: {
         fullName: submission.student?.full_name ?? '',
         email: submission.student?.email ?? '',

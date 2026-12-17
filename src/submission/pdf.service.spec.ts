@@ -86,6 +86,39 @@ describe('PdfService submission PDF admission', () => {
     return gate;
   }
 
+  it.each(['IN_PROGRESS', 'COMPLETED'])(
+    'renders a student practice answer key only for a completed attempt (%s)',
+    async (status) => {
+      const correctAnswer = 'practice-answer-key';
+      findFirst.mockResolvedValue({
+        id: 'submission',
+        exam: {
+          title: 'Exam',
+          practice: true,
+          mode: 'MANUAL',
+          _count: { questions: 1 },
+        },
+        status,
+        total_score: null,
+        questions: [
+          {
+            question: {
+              question_text: 'Question',
+              question_type: 'ESSAY',
+              options: null,
+              correct_answer: correctAnswer,
+              files: [],
+            },
+          },
+        ],
+      });
+      const render = jest.spyOn(internals, 'renderPdf');
+      await request();
+      const html = render.mock.calls[0][0];
+      expect(html.includes(correctAnswer)).toBe(status === 'COMPLETED');
+    },
+  );
+
   it('prepares S3 images while render slots are full and does not reserve a render slot while downloading', async () => {
     const renders = [hold(pdf), hold(pdf)];
     const render = jest
@@ -103,9 +136,14 @@ describe('PdfService submission PDF admission', () => {
     prepare.mockRestore();
     findFirst.mockResolvedValue({
       id: 'submission',
-      exam: { title: 'Exam', mode: 'MANUAL', _count: { questions: 1 } },
+      exam: {
+        title: 'Exam',
+        practice: true,
+        mode: 'MANUAL',
+        _count: { questions: 1 },
+      },
       student: { full_name: 'Student', email: '' },
-      status: 'SUBMITTED',
+      status: 'COMPLETED',
       total_score: null,
       start_time: new Date(0),
       end_time: null,

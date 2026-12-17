@@ -52,8 +52,7 @@ export class PdfController {
       );
     }
 
-    // Students only see the per-question breakdown for practice exams,
-    // matching the web result page.
+    // The renderer also checks that a student's practice attempt is completed.
     const pdfBuffer = await this.pdfService.generateSubmissionPdf(id, {
       showQuestions: isStaff || access.practice,
       staffView: isStaff,
