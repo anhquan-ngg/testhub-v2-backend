@@ -19,6 +19,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { JwtGuard } from '../auth/guards/jwt.guard';
+import { RequireExamOwner } from '../common/guards/exam-owner.guard';
 import { CreateExamRegistrationDto } from './dto/create-exam-registration.dto';
 import { QueryExamRegistrationDto } from './dto/query-exam-registration.dto';
 import { UpdateExamRegistrationDto } from './dto/update-exam-registration.dto';
@@ -34,6 +35,7 @@ export class ExamRegistrationsController {
   ) {}
 
   @Post()
+  @RequireExamOwner({ resource: 'exam', body: 'exam_id' })
   @ApiOperation({ summary: 'Create a new exam registration' })
   @ApiResponse({
     status: 201,
@@ -61,6 +63,11 @@ export class ExamRegistrationsController {
   }
 
   @Patch(':id')
+  @RequireExamOwner({
+    resource: 'registration',
+    param: 'id',
+    destination: 'exam_id',
+  })
   @ApiOperation({ summary: 'Update an exam registration' })
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -70,6 +77,7 @@ export class ExamRegistrationsController {
   }
 
   @Delete(':id')
+  @RequireExamOwner({ resource: 'registration', param: 'id' })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Soft-delete an exam registration' })
   remove(@Param('id', new ParseUUIDPipe()) id: string) {
