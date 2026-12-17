@@ -10,6 +10,7 @@ import {
 import { NotificationService } from './notification.service';
 import { NotificationGateway } from './notification.gateway';
 import { JwtGuard } from '@/auth/guards/jwt.guard';
+import { RequireExamOwner } from '@/common/guards/exam-owner.guard';
 import { ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 
 @Controller('notification')
@@ -110,6 +111,7 @@ export class NotificationController {
   /**
    * Lecturer approves a registration → notify student
    */
+  @RequireExamOwner({ resource: 'registration', body: 'registrationId' })
   @UseGuards(JwtGuard)
   @Post('/exam/approve-registration')
   @ApiBearerAuth()
@@ -153,6 +155,7 @@ export class NotificationController {
   /**
    * Lecturer manually adds a student to an exam → notify student
    */
+  @RequireExamOwner({ resource: 'exam', body: 'examId' })
   @UseGuards(JwtGuard)
   @Post('/exam/add-student')
   @ApiBearerAuth()
