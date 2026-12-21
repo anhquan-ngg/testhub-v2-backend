@@ -52,6 +52,52 @@ describe('SubmissionService result visibility', () => {
   });
 });
 
+describe('SubmissionService internal selection metadata', () => {
+  const metadata = { v: 1, seed: 'internal-seed', moves: [] };
+  const questions = [{ question: { correct_answer: 'practice-answer-key' } }];
+
+  function createService(status: SubmissionStatus) {
+    const attempt = {
+      student_id: 'student',
+      exam: { lecturer_id: 'owner', practice: true },
+      status,
+      questions,
+      selection_metadata: metadata,
+    };
+    const repo = { findById: jest.fn().mockResolvedValue(attempt) };
+    return new SubmissionService(
+      {} as PrismaService,
+      repo as unknown as SubmissionRepository,
+      {} as ExamRuntimeService,
+      {} as ExamMonitorAggregator,
+    );
+  }
+
+  it.each([SubmissionStatus.IN_PROGRESS, SubmissionStatus.COMPLETED])(
+    'hides allocation data from students (%s) and keeps it for staff',
+    async (status) => {
+      const service = createService(status);
+      const student = await service.findForViewer(submissionId, {
+        id: 'student',
+        role: UserRole.STUDENT,
+      });
+      expect(student).not.toHaveProperty('selection_metadata');
+      expect(student.questions).toEqual(
+        status === SubmissionStatus.COMPLETED ? questions : [],
+      );
+
+      for (const staff of [
+        { id: 'owner', role: UserRole.LECTURER },
+        { id: 'admin', role: UserRole.ADMIN },
+      ]) {
+        const full = await service.findForViewer(submissionId, staff);
+        expect(full).toMatchObject({ selection_metadata: metadata });
+        expect(full.questions).toEqual(questions);
+      }
+    },
+  );
+});
+
 describe('SubmissionService exam ownership fencing', () => {
   function createService() {
     const findFirst = jest.fn().mockResolvedValue(null);

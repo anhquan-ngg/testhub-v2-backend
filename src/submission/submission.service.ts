@@ -34,6 +34,15 @@ type ExamQuestionRow = {
   question_format: string;
 };
 
+/** Question-allocation data is internal and must never reach students. */
+function omitSelectionMetadata<T extends { selection_metadata?: unknown }>(
+  submission: T,
+) {
+  const { selection_metadata, ...visible } = submission;
+  void selection_metadata;
+  return visible;
+}
+
 @Injectable()
 export class SubmissionService {
   constructor(
@@ -75,10 +84,11 @@ export class SubmissionService {
     ) {
       throw new NotFoundException('Submission not found');
     }
+    const studentView = omitSelectionMetadata(submission);
     return submission.exam.practice &&
       submission.status === SubmissionStatus.COMPLETED
-      ? submission
-      : { ...submission, questions: [] };
+      ? studentView
+      : { ...studentView, questions: [] };
   }
 
   async update(id: string, dto: UpdateSubmissionDto, authorizedExamId: string) {

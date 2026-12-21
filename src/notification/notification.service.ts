@@ -157,9 +157,15 @@ export class NotificationService {
         include,
       });
 
+    // A concurrent restore/approval can invalidate the state this update was based on.
+    const MAX_UPDATE_ATTEMPTS = 3;
     const updateExisting = async (
       existing: NonNullable<Awaited<ReturnType<typeof findRegistration>>>,
-    ) => {
+      attemptsLeft = MAX_UPDATE_ATTEMPTS,
+    ): Promise<{
+      registration: Record<string, any>;
+      action: 'restored' | 'approved' | 'unchanged';
+    }> => {
       const action = existing.is_deleted
         ? 'restored'
         : status === 'APPROVED' && existing.status !== 'APPROVED'
@@ -180,10 +186,14 @@ export class NotificationService {
             : { status },
         include,
       });
-      if (!registration) {
+      if (registration) return { registration, action };
+
+      // Re-evaluate against the current row; reject if it vanished or is another record.
+      const current = await findRegistration();
+      if (!current || current.id !== existing.id || attemptsLeft <= 1) {
         throw new NotFoundException('Exam registration changed during update');
       }
-      return { registration, action } as const;
+      return updateExisting(current, attemptsLeft - 1);
     };
 
     const existing = await findRegistration();
