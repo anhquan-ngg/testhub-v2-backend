@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { CreateSubmissionDto } from './dto/create-submission.dto';
@@ -114,21 +114,24 @@ export class SubmissionRepository {
     });
   }
 
-  async softDelete(id: string) {
-    return this.prisma.$transaction(async (tx) => {
-      const deletedAt = new Date();
+  async softDelete(
+    id: string,
+    authorizedExamId: string,
+    tx: Prisma.TransactionClient,
+  ) {
+    const deletedAt = new Date();
 
-      const submission = await tx.submission.update({
-        where: { id },
-        data: { is_deleted: true, deleted_at: deletedAt },
-      });
+    const result = await tx.submission.updateMany({
+      where: { id, exam_id: authorizedExamId, is_deleted: false },
+      data: { is_deleted: true, deleted_at: deletedAt },
+    });
+    if (result.count === 0) {
+      throw new NotFoundException('Submission not found');
+    }
 
-      await tx.submissionQuestions.updateMany({
-        where: { submission_id: id, is_deleted: false },
-        data: { is_deleted: true, deleted_at: deletedAt },
-      });
-
-      return submission;
+    await tx.submissionQuestions.updateMany({
+      where: { submission_id: id, is_deleted: false },
+      data: { is_deleted: true, deleted_at: deletedAt },
     });
   }
 

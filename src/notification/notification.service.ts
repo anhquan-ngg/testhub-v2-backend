@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { UserRole } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 
 type NotificationCreateInput = Record<string, unknown>;
@@ -107,8 +108,8 @@ export class NotificationService {
 
   // ─── Exam Registration Helpers ───────────────────────────────────────────
 
-  async findExamWithLecturer(examId: string) {
-    return this.prismaUnsafe.exam.findUnique({
+  findExamWithLecturer(examId: string) {
+    return this.prisma.current.exam.findUnique({
       where: { id: examId },
       include: { lecturer: { select: { id: true, full_name: true } } },
     });
@@ -149,36 +150,58 @@ export class NotificationService {
     };
     const uniqueKey = { exam_id: examId, student_id: studentId };
 
-    const existing = await this.prismaUnsafe.examRegistration.findUnique({
-      where: { exam_id_student_id: uniqueKey },
-      include,
-    });
+    const registrations = this.prisma.current.examRegistration;
+    const findRegistration = () =>
+      registrations.findUnique({
+        where: { exam_id_student_id: uniqueKey },
+        include,
+      });
 
-    if (existing) {
-      if (existing.is_deleted) {
-        const registration = await this.prismaUnsafe.examRegistration.update({
-          where: { id: existing.id },
-          data: { is_deleted: false, deleted_at: null, status },
-          include,
-        });
-        return { registration, action: 'restored' };
+    // A concurrent restore/approval can invalidate the state this update was based on.
+    const MAX_UPDATE_ATTEMPTS = 3;
+    const updateExisting = async (
+      existing: NonNullable<Awaited<ReturnType<typeof findRegistration>>>,
+      attemptsLeft = MAX_UPDATE_ATTEMPTS,
+    ): Promise<{
+      registration: Record<string, any>;
+      action: 'restored' | 'approved' | 'unchanged';
+    }> => {
+      const action = existing.is_deleted
+        ? 'restored'
+        : status === 'APPROVED' && existing.status !== 'APPROVED'
+          ? 'approved'
+          : 'unchanged';
+      if (action === 'unchanged')
+        return { registration: existing, action } as const;
+
+      const [registration] = await registrations.updateManyAndReturn({
+        where: {
+          ...uniqueKey,
+          id: existing.id,
+          is_deleted: existing.is_deleted,
+        },
+        data:
+          action === 'restored'
+            ? { is_deleted: false, deleted_at: null, status }
+            : { status },
+        include,
+      });
+      if (registration) return { registration, action };
+
+      // Re-evaluate against the current row; reject if it vanished or is another record.
+      const current = await findRegistration();
+      if (!current || current.id !== existing.id || attemptsLeft <= 1) {
+        throw new NotFoundException('Exam registration changed during update');
       }
+      return updateExisting(current, attemptsLeft - 1);
+    };
 
-      if (status === 'APPROVED' && existing.status !== 'APPROVED') {
-        const registration = await this.prismaUnsafe.examRegistration.update({
-          where: { id: existing.id },
-          data: { status: 'APPROVED' },
-          include,
-        });
-        return { registration, action: 'approved' };
-      }
-
-      return { registration: existing, action: 'unchanged' };
-    }
+    const existing = await findRegistration();
+    if (existing) return updateExisting(existing);
 
     // No existing row — attempt create, guard against concurrent inserts (P2002).
     try {
-      const registration = await this.prismaUnsafe.examRegistration.create({
+      const registration = await registrations.create({
         data: {
           exam: { connect: { id: examId } },
           student: { connect: { id: studentId } },
@@ -187,57 +210,48 @@ export class NotificationService {
         include,
       });
       return { registration, action: 'created' };
-    } catch (err: any) {
-      if (err?.code !== 'P2002') throw err;
-
-      // Lost the race — another request created the row concurrently.
-      const raced = await this.prismaUnsafe.examRegistration.findUnique({
-        where: { exam_id_student_id: uniqueKey },
-        include,
-      });
-
-      if (raced?.is_deleted) {
-        const registration = await this.prismaUnsafe.examRegistration.update({
-          where: { id: raced.id },
-          data: { is_deleted: false, deleted_at: null, status },
-          include,
-        });
-        return { registration, action: 'restored' };
+    } catch (error: unknown) {
+      if (
+        typeof error !== 'object' ||
+        error === null ||
+        !('code' in error) ||
+        error.code !== 'P2002'
+      ) {
+        throw error;
       }
-
-      if (status === 'APPROVED' && raced && raced.status !== 'APPROVED') {
-        const registration = await this.prismaUnsafe.examRegistration.update({
-          where: { id: raced.id },
-          data: { status: 'APPROVED' },
-          include,
-        });
-        return { registration, action: 'approved' };
-      }
-
-      return { registration: raced, action: 'unchanged' };
+      const raced = await findRegistration();
+      if (!raced) throw error;
+      return updateExisting(raced);
     }
   }
 
   async updateExamRegistrationStatus(
     registrationId: string,
     status: 'APPROVED' | 'REJECTED',
+    authorizedExamId: string,
   ) {
-    return this.prismaUnsafe.examRegistration.update({
-      where: { id: registrationId },
-      data: { status },
-      include: {
-        student: { select: { id: true, full_name: true, email: true } },
-        exam: { select: { id: true, title: true } },
-      },
-    });
+    const [registration] =
+      await this.prisma.current.examRegistration.updateManyAndReturn({
+        where: {
+          id: registrationId,
+          exam_id: authorizedExamId,
+          is_deleted: false,
+        },
+        data: { status },
+        include: {
+          student: { select: { id: true, full_name: true, email: true } },
+          exam: { select: { id: true, title: true } },
+        },
+      });
+    if (!registration) {
+      throw new NotFoundException('Exam registration not found');
+    }
+    return registration;
   }
 
-  async findUserByEmail(email: string, role?: string) {
-    return this.prismaUnsafe.user.findFirst({
-      where: {
-        email,
-        ...(role ? { role: role as any } : {}),
-      },
+  findUserByEmail(email: string, role?: UserRole) {
+    return this.prisma.current.user.findFirst({
+      where: { email, role },
       select: { id: true, full_name: true, email: true },
     });
   }

@@ -472,7 +472,7 @@ const url = process.env.TESTHUB_REGRADE_DATABASE_URL;
       await runtime.gradeSubmission(fixture.id);
       await runtime.gradeSubmission(fixture.id);
       await expect(
-        legacy.update(fixture.id, { total_score: 2 }),
+        legacy.update(fixture.id, { total_score: 2 }, fixture.exam_id),
       ).rejects.toThrow('regrading');
       const result = await grading.getWorkspace(fixture.id, owner);
       expect(Number(result.submission.total_score)).toBe(10);
@@ -514,7 +514,9 @@ const url = process.env.TESTHUB_REGRADE_DATABASE_URL;
           student,
         ),
       ).rejects.toThrow('Active submission not found');
-      await expect(legacy.update(fixture.id, {})).rejects.toThrow('regrading');
+      await expect(
+        legacy.update(fixture.id, {}, fixture.exam_id),
+      ).rejects.toThrow('regrading');
       const question = await prisma.submissionQuestions.findUniqueOrThrow({
         where: { id: fixture.questions[2].id },
       });
@@ -525,7 +527,7 @@ const url = process.env.TESTHUB_REGRADE_DATABASE_URL;
         data: { status: 'IN_PROGRESS' },
       });
       await expect(
-        legacy.update(fixture.id, { total_score: 2 }),
+        legacy.update(fixture.id, { total_score: 2 }, fixture.exam_id),
       ).rejects.toThrow('regrading');
     });
 
