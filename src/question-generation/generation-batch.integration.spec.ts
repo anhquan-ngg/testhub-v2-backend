@@ -269,6 +269,12 @@ integration(
       timeoutMs = 2_000;
     });
 
+    function withCount(count: number) {
+      return {
+        ...command,
+        question_configs: [{ ...command.question_configs[0], count }],
+      };
+    }
     async function create() {
       return batches.create(actor, command, randomUUID());
     }
@@ -359,7 +365,7 @@ integration(
         }),
       ).toBe(1);
       await expect(
-        batches.create(actor, { ...command, count: 2 }, key),
+        batches.create(actor, withCount(2), key),
       ).rejects.toMatchObject({ status: 409 });
       await execution.process(results[0].batch_id);
       await expect(batches.create(actor, command, key)).resolves.toMatchObject({
@@ -674,11 +680,7 @@ integration(
     });
 
     async function reviewBatch(count = 1) {
-      const batch = await batches.create(
-        actor,
-        { ...command, count },
-        randomUUID(),
-      );
+      const batch = await batches.create(actor, withCount(count), randomUUID());
       const executionId = await repository.claim(batch.batch_id);
       if (!executionId) throw new Error('Claim required');
       const questions = Array.from({ length: count }, (_, index) => ({

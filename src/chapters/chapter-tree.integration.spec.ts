@@ -5,7 +5,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
-import { PrismaClient, ExamMode } from '@prisma/client';
+import { Prisma, PrismaClient, ExamMode } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
@@ -87,6 +87,10 @@ const url = process.env.TESTHUB_TREE_DATABASE_URL;
       });
       prisma = new PrismaClient({ adapter: new PrismaPg(pool, { schema }) });
       Object.defineProperty(prisma, 'current', { get: () => prisma });
+      Object.defineProperty(prisma, 'inTransaction', {
+        value: (action: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
+          prisma.$transaction(action),
+      });
       await prisma.user.createMany({
         data: [owner, foreign].map((id) => ({
           id,
